@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "upstreamCommit": "ead1f770401b34f69065e279704a119d04609986",
+  "upstreamVersion": "0.12.1 (124)",
+  "upstreamRepository": "https://github.com/abue-ammar/tinycast",
+  "consumerSourceCommit": "0e705dfa7bb7d23c351d57a01c365fb34fd5ce7b",
+  "consumerSourcePaths": [
+    "src/lib.js",
+    "src/search-history.js"
+  ],
+  "runtimeSHA256": "75b049b83faf561a346b52147aa7560fa2a704b8d833d51f1df21ca2ceb6480a",
+  "commandSHA256": "111a0e8cd64146c25f09442b87afadc696f0577c909aa929dfc422d8404e6513",
+  "nativeUIImplementation": "Exact upstream ExtensionItemRow and ExtensionAccessoriesView; extracted upstream emptyState; original Theme/InterfaceMetrics/Appearance and synchronous symbol drawing. Component specimen, not full palette.",
+  "fixtureOrigin": "nonprivate synthetic",
+  "liveBenMacAcceptance": false,
+  "files": [
+    {
+      "file": "ExtensionListView.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124/Tinycast/Features/Extensions/UI/ExtensionListView.swift",
+      "sha256": "89b4f57b7105bac2e162e0166c17b7236082582c233f5c790c49791bb7318201",
+      "bytes": 17968
+    },
+    {
+      "file": "RenderNode.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124/Tinycast/Features/Extensions/Model/RenderNode.swift",
+      "sha256": "9c20bc6a90ef32c76393126a804418b81e2d633fbf51398de3ddfe6ef0193575",
+      "bytes": 8369
+    },
+    {
+      "file": "ExtensionRuntime.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124/Tinycast/Features/Extensions/Service/ExtensionRuntime.swift",
+      "sha256": "6d6d64cf0776a00489467c4ac87d13a5a7fcc46d16c83a0002fd4555b235b7c7",
+      "bytes": 16339
+    },
+    {
+      "file": "RaycastRuntime.generated.js",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/runtime-route-source/Tinycast__Resources__RaycastRuntime.generated.js",
+      "sha256": "75b049b83faf561a346b52147aa7560fa2a704b8d833d51f1df21ca2ceb6480a",
+      "bytes": 266369
+    },
+    {
+      "file": "search-history.js",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/artifacts/search-history.js",
+      "sha256": "111a0e8cd64146c25f09442b87afadc696f0577c909aa929dfc422d8404e6513",
+      "bytes": 12438
+    },
+    {
+      "file": "Theme.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/DesignSystem/Theme.swift",
+      "sha256": "8bf6f1197d56ec5a3a329fdec7e21837086a553eb9e503bb5fab02fb938113d6",
+      "bytes": 29814
+    },
+    {
+      "file": "InterfaceMetrics.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/DesignSystem/InterfaceMetrics.swift",
+      "sha256": "3c1d001748789a70d4705348350dbc64e8d84ac60ffbcfee714fe1dac506b639",
+      "bytes": 13886
+    },
+    {
+      "file": "ExtensionImage.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Features/Extensions/UI/ExtensionImage.swift",
+      "sha256": "fc5af3a58af4abc78e053c78c51dc920afef8bd6469e3b48dacf96a6c32c3f08",
+      "bytes": 24828
+    },
+    {
+      "file": "Appearance.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Platform/Appearance.swift",
+      "sha256": "8bb373f644ed3d99bae4a7c9e23309a0b944abea822c418548827d17551ad87d",
+      "bytes": 468
+    },
+    {
+      "file": "IconCache.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Platform/Images/IconCache.swift",
+      "sha256": "07c76b87fc68133f91bdd804d2b00e2e65c065253cdad8ba4730289fa8c337c7",
+      "bytes": 21934
+    },
+    {
+      "file": "ColorValue.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Features/Clipboard/Model/ColorValue.swift",
+      "sha256": "a9367ec27bfbb759b710ab63945932b3d631241d7eef73af9c51d49e828f90ad",
+      "bytes": 10122
+    },
+    {
+      "file": "ColorSpaces.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Features/Clipboard/Model/ColorSpaces.swift",
+      "sha256": "80be31505b4b2ee5dc2df938cae9545d8233493a7528833335aafe5ff788d56f",
+      "bytes": 3110
+    },
+    {
+      "file": "SectionHeader.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Features/Launcher/UI/SectionHeader.swift",
+      "sha256": "2eca16a278b4497a54811a18dbdc128da1a660e2c61609077d8235909c745b15",
+      "bytes": 1106
+    },
+    {
+      "file": "EmptyResults.swift",
+      "sourcePath": "/home/runner/handoffs/for-MacBook/dictate-history-1103/upstream124-render-dependencies/Tinycast/Palette/EmptyResults.swift",
+      "sha256": "bfab62eb4258fc6ccfd50ac16b102eebeb3f0ff40cf147ba9844b3c78fa17507",
+      "bytes": 702
+    }
+  ],
+  "consumerSourceFiles": {
+    "src/lib.js": "7be347ee899a9d987064c0ef5e7b96bc9ff3c2b6819469ea98c6bd0ad38119db",
+    "src/search-history.js": "1508b8e809503f1d9ce6c5cebe0e1cd3b6489fe2c8f9ecb67b0b01c220328665"
+  },
+  "consumerSourceMatchesRetainedCommand": true,
+  "wrapperCommand": [
+    "/bin/bash",
+    "macbook/tinycast/forit-dictate/native-render/render-history.sh",
+    "--execute"
+  ],
+  "hostExecution": "Headless SwiftPM XCTest; native macOS executor only; not executed during source preparation",
+  "artifactPaths": [
+    "build/tinycast-native-history/receipt.json",
+    "build/tinycast-native-history/evidence.zip"
+  ],
+  "nativeScopeLimitations": [
+    "Component specimen, not full palette/window/detail/scrolling",
+    "No pointer hover modifier or non-symbol image loaders",
+    "Synthetic rows/error only; no Ben private history or live acceptance"
+  ],
+  "upstreamLicense": {
+    "file": "LICENSE",
+    "sha256": "14609801e0e520dac851e75d993ca4c75c3842a3be468f6f7f04a16c03c824db",
+    "source": "https://raw.githubusercontent.com/abue-ammar/tinycast/ead1f770401b34f69065e279704a119d04609986/LICENSE"
+  },
+  "attemptLayout": "build/tinycast-native-history/runs/<uuid>; current attempt.json/receipt.json/evidence.zip are projections of the current attempt only",
+  "receiptAliases": {
+    "receipt.json": "history-receipt.json, byte-identical validated collector result",
+    "evidence.zip": "history-evidence.zip, byte-identical archive"
+  },
+  "inputCustody": "Exact committed adapter/vendor/consumer source snapshots retained under each attempt inputs/; generated Swift/package and logs included in evidence.zip"
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "forit.dictate.capture-adoption.v1",
+  "canonicalRepository": "BTForIT/for-MacBook",
+  "canonicalSourceCommit": "e0ad05bfdf654ee77f565fe79212e0eb1e24256f",
+  "canonicalSourceOwner": "for-MacBook",
+  "destinationRepository": "ForITLLC/for-Dictate-build",
+  "destinationVisibility": "private; existing visibility retained",
+  "destinationExecutionCommit": "Recorded at execution as rendererSourceSHA and in returned adoption receipt; intentionally not self-referential in this committed file",
+  "ownerApproval": "msg_398580e929ac (2026-11-03T11:13:38Z), superseding earlier snapshot publicationApproved:false metadata",
+  "architectureApproval": "msg_58cd483a3f0f",
+  "scope": "Frozen synthetic native capture diagnostic only; no consumer maintenance transfer, personal history or configuration",
+  "manifestSHA256": "64080f3afa9f0bc28f39eabe91845ff602d9ce4f78d5e33aa0392b71ad691d46",
+  "fileCount": 25,
+  "nativeRenderLogicUnchangedFromReviewedSource": true,
+  "liveBenMacAcceptance": false
+}

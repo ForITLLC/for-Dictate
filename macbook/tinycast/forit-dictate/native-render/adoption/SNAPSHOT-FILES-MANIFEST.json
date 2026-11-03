@@ -1,0 +1,224 @@
+{
+  "schemaVersion": 1,
+  "name": "the native history snapshot",
+  "recordedUTC": "2026-11-03T11:11:05.711565+00:00",
+  "status": "SOURCE_CUSTODY_ONLY_CORRECTED_SOURCE_AWAITS_OWNER_REVIEW_AND_SPECIFIC_PUBLICATION_APPROVAL",
+  "canonicalRepository": "BTForIT/for-MacBook",
+  "canonicalSourceCommit": "e0ad05bfdf654ee77f565fe79212e0eb1e24256f",
+  "supersedesExecutionCandidate": "ea2956cab49e544f63633f9bdabac940ad23ac8c",
+  "canonicalSourceBranch": "codex/tinycast-native-render-1103",
+  "remoteReadback": {
+    "ref": "refs/heads/codex/tinycast-native-render-1103",
+    "sha": "e0ad05bfdf654ee77f565fe79212e0eb1e24256f",
+    "method": "git ls-remote after successful push; observed in this task"
+  },
+  "proposedDestinationRepository": "ForITLLC/for-Dictate-build or existing for-Dictate diagnostic owner repository, exact root/visibility selected by root and app owner",
+  "destinationExecutionCommit": null,
+  "canonicalOwnershipUnchanged": true,
+  "captureOnly": true,
+  "fileCount": 25,
+  "adapterFiles": 23,
+  "consumerSiblingFiles": 2,
+  "sourceByteCount": 527025,
+  "archive": {
+    "path": "/home/runner/handoffs/for-MacBook/dictate-history-1103/tinycast-native-snapshot-e0ad05b/tinycast-native-source-e0ad05b.tar.gz",
+    "bytes": 155065,
+    "sha256": "2d174778941687396902c8e9baa18a1c63b50afc6e0ad2b150935e21fd4161d6",
+    "format": "deterministic gzip(mtime0) + USTAR regular files; no absolute paths/symlinks"
+  },
+  "files": [
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/NativeRender.swift",
+      "gitMode": "100644",
+      "gitBlob": "2edb41a08d08e9d4b9f178be3fcaee121cf995b7",
+      "bytes": 13580,
+      "sha256": "5b7611b3e2718a0524210f18cab4c2b1bff8d1ad82aca68e05474950e2de1345"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/Package.swift",
+      "gitMode": "100644",
+      "gitBlob": "389d6c8d5569d9f1dedd2e787011b66a14176b66",
+      "bytes": 250,
+      "sha256": "04569ad4e7edfc1f014d3e28c663f727ab25ad8c297ab0c06b158212bdbb594c"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/README.md",
+      "gitMode": "100644",
+      "gitBlob": "5be4e83e83472620031bd8edd030df8bd4012d10",
+      "bytes": 4682,
+      "sha256": "31b0fc5df2e54af722d75046b50a336269d013acc9a5491f96d0e3f087a9131f"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/fixture-host.js",
+      "gitMode": "100644",
+      "gitBlob": "24f5a100d6790701923ad2c5915c57ea3096eff2",
+      "bytes": 2738,
+      "sha256": "088414a750a26b97e43b342a5523224c060e93d0f3157dabe19ffe0e5055eb1d"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/history-fixture.json",
+      "gitMode": "100644",
+      "gitBlob": "81b0a997a9736928a5500d2ad6c95cab62ea7f76",
+      "bytes": 1146,
+      "sha256": "7415f2184cea89dbc72af2a515bc9625bfb459e60b127b0d560eb81c0c213668"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/prepare.py",
+      "gitMode": "100644",
+      "gitBlob": "8a1119f07ef9cdf2c3e6164c21bf4a50fbf0932b",
+      "bytes": 21681,
+      "sha256": "fb181723c0749ecc31587dbcb23f8ffa82291257e53c36dce36c4aea6e5d89a3"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/render-history.sh",
+      "gitMode": "100644",
+      "gitBlob": "0f94190b03bcb4ebddee2d6cfeb22f5650a30411",
+      "bytes": 1411,
+      "sha256": "5eae29c688f1975e01e16b7fc6cabd29e72f46171478af93b857f9f9d9123741"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/source-manifest.json",
+      "gitMode": "100644",
+      "gitBlob": "9697ff4296571cbd866f496c9b426d9bdc5fd4b2",
+      "bytes": 6712,
+      "sha256": "b8b1548c215b8a7bfcbc3037f172371ae47051c53a3f45744f13211f81629b50"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/Appearance.swift",
+      "gitMode": "100644",
+      "gitBlob": "9ad2d415a0c845973f73d6c7b00690bf7e3a5a68",
+      "bytes": 468,
+      "sha256": "8bb373f644ed3d99bae4a7c9e23309a0b944abea822c418548827d17551ad87d"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/ColorSpaces.swift",
+      "gitMode": "100644",
+      "gitBlob": "6f3444e46f36286dd3533e26e9440cd818d8a983",
+      "bytes": 3110,
+      "sha256": "80be31505b4b2ee5dc2df938cae9545d8233493a7528833335aafe5ff788d56f"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/ColorValue.swift",
+      "gitMode": "100644",
+      "gitBlob": "477aae8aaf8a97d753d08af39450f4b6e3e4b18c",
+      "bytes": 10122,
+      "sha256": "a9367ec27bfbb759b710ab63945932b3d631241d7eef73af9c51d49e828f90ad"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/EmptyResults.swift",
+      "gitMode": "100644",
+      "gitBlob": "f6370631e92fb9f853b45de8439d098bd753cafe",
+      "bytes": 702,
+      "sha256": "bfab62eb4258fc6ccfd50ac16b102eebeb3f0ff40cf147ba9844b3c78fa17507"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/ExtensionImage.swift",
+      "gitMode": "100644",
+      "gitBlob": "27b4572c4deb73a41a351691da37783dd96b6b34",
+      "bytes": 24828,
+      "sha256": "fc5af3a58af4abc78e053c78c51dc920afef8bd6469e3b48dacf96a6c32c3f08"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/ExtensionListView.swift",
+      "gitMode": "100644",
+      "gitBlob": "66df08044fa9d56fab0c2960e3288e799082ce3d",
+      "bytes": 17968,
+      "sha256": "89b4f57b7105bac2e162e0166c17b7236082582c233f5c790c49791bb7318201"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/ExtensionRuntime.swift",
+      "gitMode": "100644",
+      "gitBlob": "1ee15023cca1052a1cad1e2032cc4841240dfdf1",
+      "bytes": 16339,
+      "sha256": "6d6d64cf0776a00489467c4ac87d13a5a7fcc46d16c83a0002fd4555b235b7c7"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/IconCache.swift",
+      "gitMode": "100644",
+      "gitBlob": "67d84e60522f74467378b607a03f0e24fb652360",
+      "bytes": 21934,
+      "sha256": "07c76b87fc68133f91bdd804d2b00e2e65c065253cdad8ba4730289fa8c337c7"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/InterfaceMetrics.swift",
+      "gitMode": "100644",
+      "gitBlob": "940d7acfa8ef2d8a720e96fdb5bcb7d5138335e4",
+      "bytes": 13886,
+      "sha256": "3c1d001748789a70d4705348350dbc64e8d84ac60ffbcfee714fe1dac506b639"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/LICENSE",
+      "gitMode": "100644",
+      "gitBlob": "95735ec77e751827910fdfacd236baf7b79a42cc",
+      "bytes": 34948,
+      "sha256": "14609801e0e520dac851e75d993ca4c75c3842a3be468f6f7f04a16c03c824db"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/RaycastRuntime.generated.js",
+      "gitMode": "100644",
+      "gitBlob": "6f4bdeb3d89e8581731555802727fbb562648d3c",
+      "bytes": 266369,
+      "sha256": "75b049b83faf561a346b52147aa7560fa2a704b8d833d51f1df21ca2ceb6480a"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/RenderNode.swift",
+      "gitMode": "100644",
+      "gitBlob": "dddeeb52d8e3d9cc7460b4027412264534a8c031",
+      "bytes": 8369,
+      "sha256": "9c20bc6a90ef32c76393126a804418b81e2d633fbf51398de3ddfe6ef0193575"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/SectionHeader.swift",
+      "gitMode": "100644",
+      "gitBlob": "5fbd8960192a6098bf62504004137225edc7a0f1",
+      "bytes": 1106,
+      "sha256": "2eca16a278b4497a54811a18dbdc128da1a660e2c61609077d8235909c745b15"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/Theme.swift",
+      "gitMode": "100644",
+      "gitBlob": "de89c0eb29621964ae83d5415506b98def7371a8",
+      "bytes": 29814,
+      "sha256": "8bf6f1197d56ec5a3a329fdec7e21837086a553eb9e503bb5fab02fb938113d6"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/native-render/vendor/search-history.js",
+      "gitMode": "100644",
+      "gitBlob": "192996ef6721e9ee016478ef974255ad8299dfde",
+      "bytes": 12438,
+      "sha256": "111a0e8cd64146c25f09442b87afadc696f0577c909aa929dfc422d8404e6513"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/src/lib.js",
+      "gitMode": "100644",
+      "gitBlob": "fd0e173854fe211184df6f7883c768c195b7e472",
+      "bytes": 9199,
+      "sha256": "7be347ee899a9d987064c0ef5e7b96bc9ff3c2b6819469ea98c6bd0ad38119db"
+    },
+    {
+      "path": "macbook/tinycast/forit-dictate/src/search-history.js",
+      "gitMode": "100644",
+      "gitBlob": "bab5406be1e9a46a032be94ec69edc5ce7ead533",
+      "bytes": 3225,
+      "sha256": "1508b8e809503f1d9ce6c5cebe0e1cd3b6489fe2c8f9ecb67b0b01c220328665"
+    }
+  ],
+  "pinnedProductInputs": {
+    "upstreamTinycastCommit": "ead1f770401b34f69065e279704a119d04609986",
+    "upstreamVersion": "0.12.1 (124)",
+    "runtimeSHA256": "75b049b83faf561a346b52147aa7560fa2a704b8d833d51f1df21ca2ceb6480a",
+    "consumerSourceCommit": "0e705dfa7bb7d23c351d57a01c365fb34fd5ce7b",
+    "commandSHA256": "111a0e8cd64146c25f09442b87afadc696f0577c909aa929dfc422d8404e6513",
+    "fixtureOrigin": "nonprivate synthetic schemaVersion1,3rows+missing-feederror",
+    "liveBenMacAcceptance": false
+  },
+  "noticeSidecarsOutsideExact25": [
+    "notices/TINYCAST-UPSTREAM-NOTICE.md",
+    "notices/REACT-FAMILY-MIT-LICENSE"
+  ],
+  "publicationApproval": false,
+  "nativeExecution": "UNRUN",
+  "privateHistoryOrDeviceEvidenceIncluded": false,
+  "credentialMaterialIncluded": false,
+  "retainedInternalPathMetadata": "Canonical source-manifest.json contains14 /home/runner/handoffs provenance path strings. They are retained exact source metadata, not runtime dependencies or private history; no scrubbing or modification was performed."
+}
