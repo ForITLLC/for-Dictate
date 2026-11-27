@@ -47,14 +47,19 @@ On the Mini only, never in the repository:
 
 ## Running it
 
-for-dev owns the fleet's `apps.json` entry and runs the job; this lane does not edit that registry. Three routes, all
+for-dev owns the fleet's `apps.json` entry and runs the job; this lane does not edit that registry. Routes, all
 from the repository root of `for-Dictate-build`:
 
 | Route | Command | What it does |
 | --- | --- | --- |
 | `ios-compile` | `ios/Scripts/check-native.sh --execute` | The logic tests, an unsigned device compile, a check that the products are what ships, and the Debug simulator compile the screen check uses. No build number, no signing. |
 | `ios-ui-check` | `ios/Scripts/ui-check.sh --execute` | The app's screens as pictures on the lane's three iPhone simulators (standard, SE, Pro Max), one booted at a time, through for-iCommon's device matrix. Unsigned. The route pins `common_commit`. |
+| `ios-ui-check-ipad` (registration pending) | `ios/Scripts/ui-check.sh --execute --ipad` | The same screen check in a separate job, selecting both `MATRIX_BOOT=iPad` and Common's `ipad` shard. Requires Build-Server to provision the lane iPad and register this fixed command. Unsigned; same Common pin. |
 | `ios` | `ios/Scripts/apple-release.sh ios BUILD [--upload]` | Checks, profiles, a signed archive, the exported IPA verified, and with `--upload` TestFlight. |
+
+`ui-check.sh --plan --ipad` reports the iPad command without running native tools. Both screen-check modes retain
+their receipt and evidence under `build/forit-ios-ui-check/` in their separate launcher checkouts. The plan and
+receipt identify the selected shard and boot kind; an inherited `MATRIX_BOOT` does not override the fixed selection.
 
 `apple-release.sh` refuses a checkout that is not the clean commit in `FORIT_SOURCE_COMMIT`, then runs
 `mini-testflight.sh`. Its steps, each with a log in `ios/build/testflight-<n>/`: `gate` (uploads only),

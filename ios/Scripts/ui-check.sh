@@ -1,5 +1,5 @@
 #!/bin/bash
-# iPhone app: its screens as pictures, unsigned, on the lane's own iPhone simulator.
+# iPhone app: its screens as pictures, unsigned, on the lane's own simulators.
 #
 # for-iCommon's device matrix builds the Debug simulator app once and photographs every
 # screen ios/forit-app.json lists, in light, in dark and at the largest text size, plus the
@@ -7,6 +7,7 @@
 # the Pro Max), booted one after another. Three of the screens are the keyboard's own view drawn
 # inside the app (ios/App/KeyboardPreviewScene.swift). The keyboard running as an extension
 # in another app is not pictured: that needs a phone.
+# --ipad selects the Common iPad shard and boots only the lane's iPad, in a separate job.
 #
 # The shared Apple launcher owns the build slot, the Common run, the Common checkout
 # (FORIT_COMMON_ROOT, the route's common_commit), the timeout and the artifact copy. This
@@ -14,15 +15,28 @@
 # ios/Scripts/check-native.sh: --plan probes nothing, --execute runs.
 set -euo pipefail
 
-usage() { printf '%s\n' 'Usage: ios/Scripts/ui-check.sh [--plan | --execute]'; }
+usage() { printf '%s\n' 'Usage: ios/Scripts/ui-check.sh [--plan | --execute] [--ipad]'; }
 MODE=plan
-[[ $# -le 1 ]] || { usage >&2; exit 64; }
-case ${1:---plan} in
-  --plan) ;;
-  --execute) MODE=execute ;;
-  --help) usage; exit 0 ;;
-  *) usage >&2; exit 64 ;;
-esac
+MODE_SET=0
+SHARD=iphone
+for arg in "$@"; do
+  case $arg in
+    --plan|--execute)
+      [[ $MODE_SET == 0 ]] || { usage >&2; exit 64; }
+      MODE=${arg#--}; MODE_SET=1 ;;
+    --ipad)
+      [[ $SHARD == iphone ]] || { usage >&2; exit 64; }
+      SHARD=ipad ;;
+    --help) [[ $# == 1 ]] || { usage >&2; exit 64; }; usage; exit 0 ;;
+    *) usage >&2; exit 64 ;;
+  esac
+done
+PLATFORM=ios-ui-check
+BOOTS='iPhone iPhoneSE iPhoneProMax'
+if [[ $SHARD == ipad ]]; then
+  PLATFORM=ios-ui-check-ipad
+  BOOTS=iPad
+fi
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$REPO_ROOT"
 COMMIT=$(git rev-parse HEAD)
@@ -35,16 +49,19 @@ COMMIT=$(git rev-parse HEAD)
 # there with no picture taken (for-iCommon's reading, pointer 579a823ca9f6).
 COMMON_REVISION=8263a8da050265bb1736bdd601efd253fda03030
 if [[ $MODE == plan ]]; then
-  python3 -I -B - "$COMMIT" "$COMMON_REVISION" <<'PY'
+  python3 -I -B - "$COMMIT" "$COMMON_REVISION" "$PLATFORM" "$SHARD" "$BOOTS" <<'PY'
 import json, sys
 screens = [s["name"] for s in json.load(open("ios/forit-app.json"))["screens"]["list"]]
-print(json.dumps({"app": "for-Dictate", "platform": "ios-ui-check", "commit": sys.argv[1],
+command = ["/bin/bash", "ios/Scripts/ui-check.sh", "--execute"]
+if sys.argv[4] == "ipad":
+    command.append("--ipad")
+print(json.dumps({"app": "for-Dictate", "platform": sys.argv[3], "commit": sys.argv[1],
     "nativeExecution": False, "buildNumberAllocated": False, "signingRequested": False,
-    "command": ["/bin/bash", "ios/Scripts/ui-check.sh", "--execute"],
+    "command": command,
     "requiredEnvironment": ["FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", "FORIT_COMMON_ROOT"],
     "phases": ["preflight", "matrix", "evidence", "source-check"],
-    "matrix": {"script": "Scripts/device-matrix/device-matrix.sh", "appDir": "ios", "shards": ["iphone"],
-               "lane": "for-Dictate", "boots": ["iPhone", "iPhoneSE", "iPhoneProMax"], "screens": screens, "looks": ["light", "dark", "ax5"],
+    "matrix": {"script": "Scripts/device-matrix/device-matrix.sh", "appDir": "ios", "shards": [sys.argv[4]],
+               "lane": "for-Dictate", "boots": sys.argv[5].split(), "screens": screens, "looks": ["light", "dark", "ax5"],
                "profileMenu": "home"},
     "forITCommonRevision": sys.argv[2],
     "receipt": "build/forit-ios-ui-check/receipt.json",
@@ -68,9 +85,9 @@ MATRIX_EXIT=not-run
 finish() {
   local result=$?
   trap - EXIT
-  /usr/bin/python3 -I -B - "$OUT" "$COMMIT" "$result" "$PHASE" "$STARTED" "$MATRIX_EXIT" "$COMMON_REVISION" <<'PY' || { (( result != 0 )) || result=1; }
+  /usr/bin/python3 -I -B - "$OUT" "$COMMIT" "$result" "$PHASE" "$STARTED" "$MATRIX_EXIT" "$COMMON_REVISION" "$PLATFORM" "$SHARD" "$BOOTS" <<'PY' || { (( result != 0 )) || result=1; }
 import csv, datetime, json, os, sys, zipfile
-out, commit, result, phase, started, matrix_exit, common = sys.argv[1:8]
+out, commit, result, phase, started, matrix_exit, common, platform, shard, boots = sys.argv[1:11]
 matrix = os.path.join(out, "matrix")
 rows = []
 tsv = os.path.join(matrix, "MATRIX.tsv")
@@ -90,7 +107,8 @@ if os.path.isdir(matrix):
         for name in names:
             bundle.write(os.path.join(matrix, name), name)
 passed = result == "0" and phase == "complete" and bool(taken) and not failed
-json.dump({"app": "for-Dictate", "platform": "ios-ui-check", "commit": commit,
+json.dump({"app": "for-Dictate", "platform": platform, "commit": commit,
+           "matrix": {"shards": [shard], "boots": boots.split()},
            "passed": passed, "exitCode": int(result), "lastPhase": phase,
            "matrixExit": matrix_exit, "forITCommonRevision": common,
            "cells": {"taken": len(taken), "failed": len(failed), "notDrawn": len(gaps)},
@@ -141,8 +159,8 @@ MATRIX_PATH="$(dirname "$FORIT_XCODEBUILD"):$PATH"
 PHASE=matrix
 MATRIX_EXIT=0
 PATH=$MATRIX_PATH MATRIX_LANE=for-Dictate MATRIX_RUN="$FORIT_GATE_RUN" \
-  MATRIX_BOOT='iPhone iPhoneSE iPhoneProMax' \
-  /bin/bash "$FORIT_COMMON_ROOT/Scripts/device-matrix/device-matrix.sh" "$REPO_ROOT/ios" "$MATRIX" iphone \
+  MATRIX_BOOT="$BOOTS" \
+  /bin/bash "$FORIT_COMMON_ROOT/Scripts/device-matrix/device-matrix.sh" "$REPO_ROOT/ios" "$MATRIX" "$SHARD" \
   > "$OUT/matrix.log" 2>&1 || MATRIX_EXIT=$?
 tail -40 "$OUT/matrix.log"
 (( MATRIX_EXIT == 0 )) || { printf 'error: ui-check: the device matrix exited %s (see matrix.log)\n' "$MATRIX_EXIT" >&2; exit "$MATRIX_EXIT"; }
@@ -156,4 +174,4 @@ git status --porcelain --untracked-files=all > "$OUT/source-after.log"
 [[ ! -s $OUT/source-after.log ]] || fail 'source changed during the check'
 [[ $(git rev-parse HEAD) == "$COMMIT" ]] || fail 'checkout HEAD changed during the check'
 PHASE=complete
-printf 'iPhone screens taken for %s: %s cells. Evidence: %s\n' "$COMMIT" "$TAKEN" "$OUT"
+printf '%s screens taken for %s: %s cells. Evidence: %s\n' "$SHARD" "$COMMIT" "$TAKEN" "$OUT"

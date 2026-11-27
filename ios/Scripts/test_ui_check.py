@@ -27,7 +27,7 @@ rows = json.loads(os.environ["UI_CHECK_FIXTURE_ROWS"])
 for device, screen, look, status in rows:
     if status == "ok":
         (out / f"{device}-{screen}-{look}.png").write_bytes(b"png")
-(out / "sheet-iphone.jpg").write_bytes(b"jpg")
+(out / f"sheet-{sys.argv[3]}.jpg").write_bytes(b"jpg")
 (out / "PACKAGES").write_text("no packages\n")
 (out / ".dd").mkdir()
 (out / ".dd" / "big").write_text("derived data\n")
@@ -144,6 +144,54 @@ class UICheckContractTests(unittest.TestCase):
         self.assertEqual(record["run"], str(self.run_state))
         # The SE and the Pro Max are drawn only when the job names them.
         self.assertEqual(record["boot"], "iPhone iPhoneSE iPhoneProMax")
+
+    def test_ipad_plan_names_only_the_ipad_and_runs_nothing(self):
+        for args in [("--ipad",), ("--plan", "--ipad")]:
+            with self.subTest(args=args):
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = json.loads(result.stdout)
+                self.assertEqual(plan["platform"], "ios-ui-check-ipad")
+                self.assertEqual(plan["command"], ["/bin/bash", "ios/Scripts/ui-check.sh", "--execute", "--ipad"])
+                self.assertEqual(plan["matrix"]["shards"], ["ipad"])
+                self.assertEqual(plan["matrix"]["boots"], ["iPad"])
+                self.assertEqual(plan["forITCommonRevision"], self.common_head)
+                self.assertFalse(self.record.exists())
+                self.assertFalse((self.repo / "build").exists())
+
+    def test_ipad_execution_pairs_the_boot_with_the_shard_and_retains_evidence(self):
+        rows = [["ipad", "home", "light", "ok"], ["ipad-landscape", "keyboard", "ax5", "ok"]]
+        result = self.invoke("--execute", "--ipad", rows=rows, MATRIX_BOOT="iPhone")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record["args"], [str(self.repo / "ios"), str(self.out / "matrix"), "ipad"])
+        self.assertEqual(record["boot"], "iPad")
+        self.assertEqual(record["lane"], "for-Dictate")
+        self.assertEqual(record["run"], str(self.run_state))
+        receipt = self.receipt()
+        self.assertTrue(receipt["passed"])
+        self.assertEqual(receipt["platform"], "ios-ui-check-ipad")
+        self.assertEqual(receipt["matrix"], {"shards": ["ipad"], "boots": ["iPad"]})
+        self.assertFalse(receipt["signed"])
+        with zipfile.ZipFile(self.out / "evidence.zip") as bundle:
+            self.assertEqual(sorted(bundle.namelist()), [
+                "MATRIX.tsv", "PACKAGES", "ipad-home-light.png", "ipad-landscape-keyboard-ax5.png", "sheet-ipad.jpg"])
+
+    def test_missing_ipad_cannot_pass(self):
+        why = "not drawn: for-Dictate has no iPad simulator on the Mini (ci-sim-lanes.conf)"
+        result = self.invoke("--execute", "--ipad", rows=[["ipad", "home", "light", why]])
+        self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
+        self.assertFalse(self.receipt()["passed"])
+        self.assertEqual(self.receipt()["notDrawn"], [why])
+
+    def test_invalid_or_conflicting_arguments_do_not_reach_the_matrix(self):
+        for args in [("--execute", "--plan"), ("--ipad", "--ipad"), ("--execute", "ipad"),
+                     ("--execute", "--execute"), ("--execute", "--help")]:
+            with self.subTest(args=args):
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
+                self.assertFalse(self.record.exists())
+                self.assertFalse((self.repo / "build").exists())
 
     def test_a_run_with_no_picture_does_not_pass(self):
         why = "not drawn: for-Dictate has no iPhone simulator on the Mini (ci-sim-lanes.conf)"
