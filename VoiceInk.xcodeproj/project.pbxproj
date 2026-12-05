@@ -916,7 +916,7 @@
 			repositoryURL = "https://github.com/ForITLLC/for-iCommon.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.31.9;
+				version = 0.33.1;
 			};
 		};
 		E1342C1D2EB4844800CED8A2 /* XCRemoteSwiftPackageReference "swift-atomics" */ = {

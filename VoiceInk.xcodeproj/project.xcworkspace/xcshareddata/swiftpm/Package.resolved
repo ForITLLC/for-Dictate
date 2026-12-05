@@ -1,5 +1,4 @@
 {
-  "originHash" : "163750358c88af348c911c09427e0c8ba41e8670801b0d8bbca13a3d95abcdbf",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -24,8 +23,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ForITLLC/for-iCommon.git",
       "state" : {
-        "revision" : "352f567e839b8faf61b6df5840c5275b016addce",
-        "version" : "0.31.9"
+        "revision" : "0b08571b1d94ddb055e6ec0c7365d8f1f34fab1e",
+        "version" : "0.33.1"
       }
     },
     {
@@ -198,5 +197,5 @@
       }
     }
   ],
-  "version" : 3
+  "version" : 2
 }
