@@ -2,11 +2,6 @@ import AppKit
 import Carbon.HIToolbox
 import Foundation
 
-struct LegacyKeyboardShortcut: Codable {
-    let carbonKeyCode: Int
-    let carbonModifiers: Int
-}
-
 struct ShortcutBackup: Codable {
     let shortcut: Shortcut
 
