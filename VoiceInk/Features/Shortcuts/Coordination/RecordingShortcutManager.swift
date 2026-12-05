@@ -567,7 +567,8 @@ final class RecordingShortcutModeHandler {
                     logDecision(action, phase: "recording", result: "ignored-engine-state")
                     return
                 }
-                logDecision(action, phase: "up", result: "stop-recording", detail: "mode=pushToTalk")
+                let result = recordingState() == .starting ? "released-before-audio-ready" : "stop-recording"
+                logDecision(action, phase: "up", result: result, detail: "mode=pushToTalk heldSeconds=\(String(format: "%.3f", pressDuration))")
                 await toggleRecorderPanel(modeId)
             } else {
                 logDecision(action, phase: "up", result: "recorder-hidden", detail: "mode=pushToTalk")

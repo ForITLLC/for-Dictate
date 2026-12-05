@@ -190,7 +190,9 @@ struct Shortcut: Codable, Equatable, Sendable {
         return flags.rawValue & deviceBit != 0
     }
 
-    func isInterruptedByAdditionalKeyDown(keyCode eventKeyCode: UInt16) -> Bool {
+    func isInterruptedByAdditionalKeyDown(keyCode eventKeyCode: UInt16, isAutoRepeat: Bool) -> Bool {
+        // A key already held before the recording shortcut can repeat during its chord window.
+        guard !isAutoRepeat else { return false }
         switch kind {
         case .modifierOnly:
             return true

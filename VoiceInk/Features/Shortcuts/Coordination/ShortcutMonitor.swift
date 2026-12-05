@@ -522,7 +522,7 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         )
 
         if kind == .keyDown {
-            handleShortcutInterruptions(keyCode: inputCode, eventTime: eventTime)
+            handleShortcutInterruptions(keyCode: inputCode, eventTime: eventTime, isAutoRepeat: isAutoRepeat)
         }
 
         for action in Array(shortcuts.keys) {
@@ -907,7 +907,7 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         }
     }
 
-    private func handleShortcutInterruptions(keyCode: UInt16, eventTime: TimeInterval) {
+    private func handleShortcutInterruptions(keyCode: UInt16, eventTime: TimeInterval, isAutoRepeat: Bool) {
         guard !Shortcut.isModifierKeyCode(keyCode) else {
             return
         }
@@ -933,7 +933,7 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
                 !state.isInterrupted,
                 let pressedAt = state.pressedAt,
                 eventTime - pressedAt <= Self.shortcutInterruptionWindow,
-                state.shortcut.isInterruptedByAdditionalKeyDown(keyCode: keyCode)
+                state.shortcut.isInterruptedByAdditionalKeyDown(keyCode: keyCode, isAutoRepeat: isAutoRepeat)
             else {
                 continue
             }
