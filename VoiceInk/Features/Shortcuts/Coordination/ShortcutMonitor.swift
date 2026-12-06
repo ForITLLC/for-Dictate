@@ -434,6 +434,8 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
     }
 
     private func handleCGEvent(type: CGEventType, event: CGEvent) -> Bool {
+        // Pass our own paste events through without changing the shortcut gesture.
+        guard !DictatePasteKeyEvent.isMarked(event) else { return false }
         lastEventAt = ProcessInfo.processInfo.systemUptime
         switch type {
         case .keyDown: keyDownCount += 1
