@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CoreGraphics
 import IOKit.hidsystem
 import XCTest
 @testable import VoiceInk
@@ -19,7 +20,7 @@ final class ShortcutInterruptionTests: XCTestCase {
             rawValue: NSEvent.ModifierFlags.option.rawValue | UInt(NX_DEVICELALTKEYMASK)
         )
 
-        XCTAssertFalse(shortcut.shouldReleaseModifierEvent(keyCode: UInt16(kVK_Control), modifierFlags: [.control]))
+        XCTAssertFalse(shortcut.shouldReleaseModifierEvent(keyCode: UInt16(kVK_Command), modifierFlags: [.command]))
         XCTAssertFalse(shortcut.shouldReleaseModifierEvent(keyCode: UInt16(kVK_Option), modifierFlags: leftOptionHeld))
         XCTAssertTrue(shortcut.shouldReleaseModifierEvent(keyCode: rightOption, modifierFlags: leftOptionHeld))
         XCTAssertTrue(shortcut.shouldReleaseModifierEvent(keyCode: rightOption, modifierFlags: []))
@@ -32,5 +33,16 @@ final class ShortcutInterruptionTests: XCTestCase {
             keyCode: UInt16(kVK_Shift), modifierFlags: [.option, .control, .shift]
         ))
         XCTAssertTrue(shortcut.shouldReleaseModifierEvent(keyCode: UInt16(kVK_Control), modifierFlags: [.option]))
+    }
+
+    func testPasteEventMarkDoesNotMatchAnUntaggedKeyDown() throws {
+        let source = try XCTUnwrap(CGEventSource(stateID: .privateState))
+        let keyCode = UInt16(kVK_ANSI_V)
+        let pasteEvent = try XCTUnwrap(CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true))
+        let untaggedEvent = try XCTUnwrap(CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true))
+        DictatePasteKeyEvent.mark(pasteEvent)
+
+        XCTAssertTrue(DictatePasteKeyEvent.isMarked(pasteEvent))
+        XCTAssertFalse(DictatePasteKeyEvent.isMarked(untaggedEvent))
     }
 }

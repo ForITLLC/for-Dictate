@@ -2,6 +2,18 @@ import AppKit
 import Carbon.HIToolbox
 import IOKit.hidsystem
 
+enum DictatePasteKeyEvent {
+    private static let sourceTag: Int64 = 0x4469637450617374
+
+    static func mark(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: sourceTag)
+    }
+
+    static func isMarked(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == sourceTag
+    }
+}
+
 struct Shortcut: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
         case key
