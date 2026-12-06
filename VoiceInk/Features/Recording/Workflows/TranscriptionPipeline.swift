@@ -52,6 +52,7 @@ class TranscriptionPipeline {
     func run(
         transcription: Transcription,
         audioURL: URL,
+        recordingInputName: String?,
         transcriptionConfiguration: TranscriptionRuntimeConfiguration,
         formattingConfiguration resolveFormattingConfiguration: @escaping () -> TranscriptionFormattingConfiguration,
         session: TranscriptionSession?,
@@ -104,6 +105,26 @@ class TranscriptionPipeline {
 
         if shouldCancel() {
             await finishCanceledTranscription()
+            return
+        }
+
+        let silentDuration = await RecordedInputSignal.silentDuration(for: audioURL)
+        if shouldCancel() {
+            await finishCanceledTranscription()
+            return
+        }
+        if let silentDuration {
+            let title = recordingInputName.map {
+                String(format: String(localized: "%@ sent silence."), $0)
+            } ?? String(localized: "The microphone sent silence.")
+            session?.cancel()
+            transcription.text = title
+            transcription.duration = silentDuration
+            transcription.transcriptionStatus = TranscriptionStatus.silentInput.rawValue
+            saveTranscriptionAndPostCompletion()
+            logger.notice("Recording outcome=silent_input durationMs=\(Int(silentDuration * 1000), privacy: .public)")
+            await onDismiss()
+            NotificationManager.shared.showNotification(title: title, type: .warning)
             return
         }
 

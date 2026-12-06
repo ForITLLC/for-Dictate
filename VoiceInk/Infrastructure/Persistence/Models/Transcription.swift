@@ -6,6 +6,7 @@ enum TranscriptionStatus: String, Codable {
     case completed
     case failed
     case canceled
+    case silentInput = "silent_input"
 }
 
 @Model

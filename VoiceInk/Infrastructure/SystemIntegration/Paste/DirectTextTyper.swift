@@ -42,8 +42,8 @@ enum DirectTextTyper {
             }
             // Let macOS route input to the current keyboard recipient, including
             // nonactivating panels whose app is not reported as frontmost.
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            DictatePasteKeyEvent.post(down)
+            DictatePasteKeyEvent.post(up)
             postedChunks += 1
 
             // Pace every chunk so receiving editors have time to process text

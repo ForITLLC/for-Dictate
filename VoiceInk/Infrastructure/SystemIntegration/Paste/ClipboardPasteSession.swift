@@ -37,10 +37,15 @@ enum ClipboardPasteCoordinator {
     @discardableResult
     static func restoreIfOwned(
         ownership: ClipboardPasteOwnership,
-        current: () -> ClipboardPasteOwnership.Snapshot,
+        pasteResult: ClipboardPasteResult,
+        currentChangeCount: () -> Int,
         restore: () -> Void
     ) -> Bool {
-        guard ownership.owns(current()) else { return false }
+        // Delivery already verified the text and session marker. Check that
+        // the server still has that version without asking for clipboard data.
+        guard pasteResult != .clipboardChanged, currentChangeCount() == ownership.changeCount else {
+            return false
+        }
         restore()
         return true
     }

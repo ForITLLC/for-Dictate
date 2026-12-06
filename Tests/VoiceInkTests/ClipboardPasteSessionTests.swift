@@ -104,7 +104,8 @@ final class ClipboardPasteSessionTests: XCTestCase {
             ownership: ownership, current: { board }, waitBetweenEvents: {}, post: { events.append($0) }
         )
         let restored = ClipboardPasteCoordinator.restoreIfOwned(
-            ownership: ownership, current: { board }, restore: { restores += 1 }
+            ownership: ownership, pasteResult: result,
+            currentChangeCount: { board.changeCount }, restore: { restores += 1 }
         )
         XCTAssertEqual(result, .clipboardChanged)
         XCTAssertTrue(events.isEmpty)
@@ -117,14 +118,28 @@ final class ClipboardPasteSessionTests: XCTestCase {
         var board = ClipboardPasteOwnership.Snapshot(text: "foreign", sessionID: nil, changeCount: 11)
         var restores = 0
         XCTAssertFalse(ClipboardPasteCoordinator.restoreIfOwned(
-            ownership: ownership, current: { board }, restore: { restores += 1 }
+            ownership: ownership, pasteResult: .commandPosted,
+            currentChangeCount: { board.changeCount }, restore: { restores += 1 }
         ))
         XCTAssertEqual(restores, 0)
         board = original
         XCTAssertTrue(ClipboardPasteCoordinator.restoreIfOwned(
-            ownership: ownership, current: { board }, restore: { restores += 1 }
+            ownership: ownership, pasteResult: .commandPosted,
+            currentChangeCount: { board.changeCount }, restore: { restores += 1 }
         ))
         XCTAssertEqual(restores, 1)
+    }
+
+    @MainActor
+    func testRestoreAfterOwnershipLossDoesNotReadOrWriteTheClipboard() {
+        XCTAssertFalse(ClipboardPasteCoordinator.restoreIfOwned(
+            ownership: ownership, pasteResult: .clipboardChanged,
+            currentChangeCount: {
+                XCTFail("Ownership was already lost")
+                return self.ownership.changeCount
+            },
+            restore: { XCTFail("Never replace the other writer's clipboard") }
+        ))
     }
 
     @MainActor

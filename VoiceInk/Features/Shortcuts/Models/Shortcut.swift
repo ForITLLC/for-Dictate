@@ -9,6 +9,12 @@ enum DictatePasteKeyEvent {
         event.setIntegerValueField(.eventSourceUserData, value: sourceTag)
     }
 
+    static func post(_ event: CGEvent?) {
+        guard let event else { return }
+        mark(event)
+        event.post(tap: .cghidEventTap)
+    }
+
     static func isMarked(_ event: CGEvent) -> Bool {
         event.getIntegerValueField(.eventSourceUserData) == sourceTag
     }

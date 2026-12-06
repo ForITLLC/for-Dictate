@@ -50,13 +50,13 @@ enum RemoteTextTyper {
             // modifier flags on a character event (the fix verified in PR #758).
             // Allocate all events first, and never suspend with Shift held.
             shiftDown?.flags = .maskShift
-            shiftDown?.post(tap: .cghidEventTap)
+            DictatePasteKeyEvent.post(shiftDown)
             down.flags = key.shift ? .maskShift : []
             up.flags = key.shift ? .maskShift : []
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            DictatePasteKeyEvent.post(down)
+            DictatePasteKeyEvent.post(up)
             shiftUp?.flags = []
-            shiftUp?.post(tap: .cghidEventTap)
+            DictatePasteKeyEvent.post(shiftUp)
             postedKeys += 1
 
             if postedKeys < keys.count {

@@ -201,6 +201,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             // Stopping the hardware suspends. Keep all inputs tied to this recording
             // before cancellation or a new recording can replace the shared state.
             let audioURL = recordedFile
+            let recordingInputName = recorder.recordingInputName
             let contextStore = activeRecordingContextStore
             let contextCaptureTasks = activeRecordingContextTasks
             let session = currentSession
@@ -235,6 +236,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                     await runPipeline(
                         on: transcription,
                         audioURL: audioURL,
+                        recordingInputName: recordingInputName,
                         transcriptionConfiguration: transcriptionConfiguration,
                         session: session,
                         contextStore: contextStore,
@@ -608,6 +610,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     private func runPipeline(
         on transcription: Transcription,
         audioURL: URL,
+        recordingInputName: String?,
         transcriptionConfiguration: TranscriptionRuntimeConfiguration?,
         session: TranscriptionSession?,
         contextStore: RecordingContextSnapshotStore?,
@@ -640,6 +643,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
         await pipeline.run(
             transcription: transcription,
             audioURL: audioURL,
+            recordingInputName: recordingInputName,
             transcriptionConfiguration: transcriptionConfiguration,
             formattingConfiguration: {
                 ModeRuntimeResolver.transcriptionFormattingConfiguration()

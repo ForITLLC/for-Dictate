@@ -130,6 +130,7 @@ extension Recorder {
             )
             return
         }
+        recordingInputName = deviceManager.availableDevices.first { $0.id == outcome.activeDeviceID }?.name
         showRecordingDeviceNotification(for: outcome.activeDeviceID, isDeviceSwitch: true)
     }
 
