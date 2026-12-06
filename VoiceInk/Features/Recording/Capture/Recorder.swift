@@ -14,6 +14,7 @@ class Recorder: NSObject, ObservableObject {
     /// The engine finalizes captured audio if no microphone can be restored.
     var onAudioInputFailure: (@MainActor () async -> Void)?
     var recordingDeviceNotificationTask: Task<Void, Never>?
+    var recordingInputName: String?
     private let mediaController = MediaController.shared
     private let playbackController = PlaybackController.shared
     /// Dedicated serial queue for hardware setup.
@@ -54,6 +55,7 @@ class Recorder: NSObject, ObservableObject {
     }
 
     func startRecording(toOutputFile url: URL) async throws {
+        recordingInputName = nil
         let resolution = deviceManager.resolveCurrentRecordingDevice()
         guard var deviceID = resolution.deviceID else {
             onAudioChunk = nil
@@ -99,6 +101,7 @@ class Recorder: NSObject, ObservableObject {
             guard deviceManager.recordingDidStart(deviceID: deviceID, sessionID: inputSessionID) else {
                 throw CancellationError()
             }
+            recordingInputName = deviceManager.availableDevices.first { $0.id == deviceID }?.name
             showRecordingDeviceNotification(for: deviceID)
             resetAudioMeter()
         } catch {

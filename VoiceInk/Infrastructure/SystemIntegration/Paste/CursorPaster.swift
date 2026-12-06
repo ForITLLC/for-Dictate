@@ -163,6 +163,7 @@ class CursorPaster {
             clipboardRestoreTask = scheduleClipboardRestore(
                 savedContents,
                 ownership: clipboardOwnership,
+                pasteResult: pasteResult,
                 on: pasteboard
             )
         } else {
@@ -243,6 +244,7 @@ class CursorPaster {
     private static func scheduleClipboardRestore(
         _ savedContents: ClipboardSnapshot,
         ownership: ClipboardPasteOwnership,
+        pasteResult: ClipboardPasteResult,
         on pasteboard: NSPasteboard
     ) -> Task<Void, Never> {
         let delay = min(
@@ -254,15 +256,19 @@ class CursorPaster {
         )
         return Task { @MainActor in
             await wait(delay)
+            let restoreStartedAt = ProcessInfo.processInfo.systemUptime
+            logger.notice("Clipboard restore started id=\(ownership.sessionID, privacy: .public)")
             let restored = ClipboardPasteCoordinator.restoreIfOwned(
-                ownership: ownership, current: { clipboardSnapshot(from: pasteboard) },
+                ownership: ownership,
+                pasteResult: pasteResult,
+                currentChangeCount: { pasteboard.changeCount },
                 restore: {
                     pasteboard.clearContents()
                     if !savedContents.isEmpty, !pasteboard.writeObjects(pasteboardItems(from: savedContents)) {
                         logger.error("Clipboard restore failed id=\(ownership.sessionID, privacy: .public)")
                         return
                     }
-                    logger.notice("Clipboard restored id=\(ownership.sessionID, privacy: .public)")
+                    logger.notice("Clipboard restored id=\(ownership.sessionID, privacy: .public) elapsedMs=\(elapsedMilliseconds(since: restoreStartedAt), privacy: .public)")
                 }
             )
             if !restored {
@@ -317,6 +323,8 @@ class CursorPaster {
 
     @MainActor
     private static func pasteUsingAppleScript(sessionID: String) -> Bool {
+        // System Events creates its own key events. AppleScript does not expose
+        // their Core Graphics user-data field to the calling app.
         guard let script = layoutSwitchesToQWERTYOnCommand ? pasteScriptKeyCode : pasteScriptKeystroke else {
             logger.error("AppleScript paste script is unavailable id=\(sessionID, privacy: .public)")
             return false
@@ -357,7 +365,6 @@ class CursorPaster {
         vDown.flags = .maskCommand
         vUp.flags = .maskCommand
         cmdUp.flags = []
-        [cmdDown, vDown, vUp, cmdUp].forEach(DictatePasteKeyEvent.mark)
 
         return await ClipboardPasteCoordinator.postShortcut(
             ownership: ownership,
@@ -365,10 +372,10 @@ class CursorPaster {
             waitBetweenEvents: { await wait(pasteShortcutEventDelay) },
             post: { event in
                 switch event {
-                case .commandDown: cmdDown.post(tap: .cghidEventTap)
-                case .vDown: vDown.post(tap: .cghidEventTap)
-                case .vUp: vUp.post(tap: .cghidEventTap)
-                case .commandUp: cmdUp.post(tap: .cghidEventTap)
+                case .commandDown: DictatePasteKeyEvent.post(cmdDown)
+                case .vDown: DictatePasteKeyEvent.post(vDown)
+                case .vUp: DictatePasteKeyEvent.post(vUp)
+                case .commandUp: DictatePasteKeyEvent.post(cmdUp)
                 }
             }
         )
@@ -405,7 +412,7 @@ class CursorPaster {
             enterUp?.flags = .maskCommand
         }
 
-        enterDown?.post(tap: .cghidEventTap)
-        enterUp?.post(tap: .cghidEventTap)
+        DictatePasteKeyEvent.post(enterDown)
+        DictatePasteKeyEvent.post(enterUp)
     }
 }

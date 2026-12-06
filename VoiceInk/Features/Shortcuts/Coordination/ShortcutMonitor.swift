@@ -975,6 +975,7 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         lastMatchAt = queuedAt
         ShortcutDiagnostics.notice("match owner=\(owner) generation=\(generation) action=\(action.storageName) transition=\(transition) eventTime=\(String(format: "%.6f", eventTime)) recoveredMissedRelease=\(recoveredMissedRelease)")
         DispatchQueue.main.async {
+            let mainQueueArrivedAt = ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
                 guard validity.withLock({ $0.generation == queuedGeneration && $0.revisions[action] == queuedRevision }) else {
                     ShortcutDiagnostics.notice("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=dropped reason=monitor-restarted queuedGeneration=\(queuedGeneration)")
@@ -984,9 +985,12 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
                     ShortcutDiagnostics.notice("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=dropped reason=live-session-input-policy")
                     return
                 }
-                let delay = ProcessInfo.processInfo.systemUptime - queuedAt
+                let actorArrivedAt = ProcessInfo.processInfo.systemUptime
+                let delay = actorArrivedAt - queuedAt
                 if delay >= 0.5 {
-                    ShortcutDiagnostics.warning("dispatch owner=\(owner) action=\(action.storageName) result=delayed seconds=\(String(format: "%.3f", delay))")
+                    let mainQueueMs = Int((mainQueueArrivedAt - queuedAt) * 1_000)
+                    let actorQueueMs = Int((actorArrivedAt - mainQueueArrivedAt) * 1_000)
+                    ShortcutDiagnostics.warning("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=delayed seconds=\(String(format: "%.3f", delay)) mainQueueMs=\(mainQueueMs) actorQueueMs=\(actorQueueMs)")
                 }
                 // Reset the gesture before delivering the recovered press.
                 if recoveredMissedRelease { onMissedRelease?(action) }
