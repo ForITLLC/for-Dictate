@@ -63,7 +63,10 @@ class CheckEvidenceTests(unittest.TestCase):
         self.assertEqual(fixture["sha256"], self.receipt["syntheticFixtureSHA256"])
         self.assertEqual(fixture["byteCount"], len(self.data))
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
-        for expected, actual in ((63, 63), (86, 85), (85, 86), (76, 76), (78, 78), (80, 80), (81, 81), (82, 82), (83, 83), (84, 84), (85, 85)):
+        for expected, actual in (
+            (86, 85), (85, 86), (87, 87),
+            (63, 63), (76, 76), (78, 78), (80, 80), (81, 81), (82, 82), (83, 83), (84, 84), (85, 85),
+        ):
             with self.subTest(expected=expected, actual=actual):
                 self.destination.write_text('{"status":"PASS","stale":true}', encoding="utf-8")
                 receipt = dict(self.receipt, expectedTestCount=expected, testCount=actual)

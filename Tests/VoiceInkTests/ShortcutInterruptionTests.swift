@@ -16,12 +16,16 @@ final class ShortcutInterruptionTests: XCTestCase {
     func testRightOptionHoldWaitsForItsOwnReleaseEvent() {
         let rightOption = UInt16(kVK_RightOption)
         let shortcut = Shortcut.modifierOnly(keyCode: rightOption, modifierFlags: [.option])
+        let rightOptionHeld = NSEvent.ModifierFlags(
+            rawValue: NSEvent.ModifierFlags.option.rawValue | UInt(NX_DEVICERALTKEYMASK)
+        )
         let leftOptionHeld = NSEvent.ModifierFlags(
             rawValue: NSEvent.ModifierFlags.option.rawValue | UInt(NX_DEVICELALTKEYMASK)
         )
 
         XCTAssertFalse(shortcut.shouldReleaseModifierEvent(keyCode: UInt16(kVK_Command), modifierFlags: [.command]))
         XCTAssertFalse(shortcut.shouldReleaseModifierEvent(keyCode: UInt16(kVK_Option), modifierFlags: leftOptionHeld))
+        XCTAssertFalse(shortcut.shouldReleaseModifierEvent(keyCode: rightOption, modifierFlags: rightOptionHeld))
         XCTAssertTrue(shortcut.shouldReleaseModifierEvent(keyCode: rightOption, modifierFlags: leftOptionHeld))
         XCTAssertTrue(shortcut.shouldReleaseModifierEvent(keyCode: rightOption, modifierFlags: []))
     }
