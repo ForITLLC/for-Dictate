@@ -2,6 +2,18 @@ import AppKit
 import Carbon.HIToolbox
 import IOKit.hidsystem
 
+enum DictatePasteKeyEvent {
+    private static let sourceTag: Int64 = 0x4469637450617374
+
+    static func mark(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: sourceTag)
+    }
+
+    static func isMarked(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == sourceTag
+    }
+}
+
 struct Shortcut: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
         case key
@@ -152,6 +164,12 @@ struct Shortcut: Codable, Equatable, Sendable {
 
         if keyCode == Self.genericModifierKeyCode {
             return !normalizedFlags.isSuperset(of: modifierFlags)
+        }
+
+        // A different key's flags snapshot can omit a held modifier. For a
+        // single named modifier, wait for that key's own release event.
+        if modifierFlags.shortcutSingleModifierCount == 1, eventKeyCode != keyCode {
+            return false
         }
 
         return !normalizedFlags.isSuperset(of: modifierFlags)

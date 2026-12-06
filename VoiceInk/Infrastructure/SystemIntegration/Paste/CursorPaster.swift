@@ -357,6 +357,7 @@ class CursorPaster {
         vDown.flags = .maskCommand
         vUp.flags = .maskCommand
         cmdUp.flags = []
+        [cmdDown, vDown, vUp, cmdUp].forEach(DictatePasteKeyEvent.mark)
 
         return await ClipboardPasteCoordinator.postShortcut(
             ownership: ownership,
