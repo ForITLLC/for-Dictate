@@ -154,6 +154,12 @@ struct Shortcut: Codable, Equatable, Sendable {
             return !normalizedFlags.isSuperset(of: modifierFlags)
         }
 
+        // A different key's flags snapshot can omit a held modifier. For a
+        // single named modifier, wait for that key's own release event.
+        if modifierFlags.shortcutSingleModifierCount == 1, eventKeyCode != keyCode {
+            return false
+        }
+
         return !normalizedFlags.isSuperset(of: modifierFlags)
             || !Self.modifierKeyIsDown(keyCode, flags: eventModifierFlags)
     }
