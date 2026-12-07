@@ -1,4 +1,5 @@
 import ForITCommon
+import SwiftUI
 import XCTest
 @testable import VoiceInk
 
@@ -67,5 +68,45 @@ final class DictateLocalDiagnosticsTests: XCTestCase {
         model.retry()
         XCTAssertNil(model.failure)
         XCTAssertFalse(model.enabled)
+    }
+    @MainActor func testCorruptRingOnLaunchCanStillBeRevokedAndErased() async throws {
+        var initial: DictateLocalDiagnostics? = try controller()
+        initial?.setEnabled(true)
+        initial = nil
+        let file = root.appendingPathComponent("io.forit.fixture/Diagnostics/ring.json")
+        try Data("malformed".utf8).write(to: file)
+        let model = try controller()
+        XCTAssertEqual(model.failure, .resume)
+        model.setEnabled(false)
+        XCTAssertFalse(try consent.read())
+        XCTAssertNil(model.failure)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor func testSettingsRowsRenderBeforeAndAfterOptIn() async throws {
+        let model = try controller()
+        func preview() throws -> Data {
+            let view = Form {
+                Section("Diagnostics") { LocalDiagnosticsSettingsRows(diagnostics: model) }
+            }
+            .formStyle(.grouped)
+            .frame(width: 540, height: 240)
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame.size = CGSize(width: 540, height: 240)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        let off = try preview()
+        model.setEnabled(true)
+        model.recordSilentInput()
+        let on = try preview()
+        XCTAssertNotEqual(off, on)
+        if let path = ProcessInfo.processInfo.environment["FORIT_DIAGNOSTICS_PREVIEWS"] {
+            let samples = ["off": off.base64EncodedString(), "on": on.base64EncodedString()]
+            try JSONEncoder().encode(samples).write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
     }
 }

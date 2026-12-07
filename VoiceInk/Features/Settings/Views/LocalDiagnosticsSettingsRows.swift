@@ -12,10 +12,16 @@ struct LocalDiagnosticsSettingsRows: View {
 
         if let failure = diagnostics.failure {
             LabeledContent {
-                Button("Retry") { diagnostics.retry() }
+                HStack {
+                    if failure == .resume {
+                        Button("Turn off and erase") { diagnostics.setEnabled(false) }
+                    }
+                    Button("Retry") { diagnostics.retry() }
+                }
             } label: {
                 switch failure {
                 case .unavailable: Text("Local diagnostics unavailable")
+                case .resume: Text("Couldn’t open local diagnostics")
                 case .enable: Text("Couldn’t enable local diagnostics")
                 case .erase: Text("Couldn’t finish turning off local diagnostics")
                 case .write: Text("Couldn’t save a diagnostic event")
@@ -24,7 +30,7 @@ struct LocalDiagnosticsSettingsRows: View {
             }
         }
 
-        if diagnostics.enabled {
+        if diagnostics.enabled && diagnostics.failure == nil {
             LabeledContent("Observing since") { Text(diagnostics.observationStart.formatted(.iso8601)) }
             LabeledContent("Latest silent input") {
                 if let event = diagnostics.latestSilentInput {

@@ -36,7 +36,7 @@ final class DictateLocalDiagnostics: ObservableObject {
     }()
 
     enum Failure {
-        case unavailable, enable, erase, write, read
+        case unavailable, resume, enable, erase, write, read
     }
 
     @Published private(set) var enabled = false
@@ -59,10 +59,14 @@ final class DictateLocalDiagnostics: ObservableObject {
             enabled = try ring.resume()
             failure = nil
             refreshEvidence()
-        } catch {
+        } catch ForITLocalDiagnostics.AvailabilityError.writerInUse {
             enabled = false
             latestSilentInput = nil
             failure = .unavailable
+        } catch {
+            enabled = (try? consent?.read()) == true
+            latestSilentInput = nil
+            failure = .resume
         }
     }
 
@@ -85,7 +89,7 @@ final class DictateLocalDiagnostics: ObservableObject {
     }
 
     func recordSilentInput() {
-        guard enabled, let ring else { return }
+        guard enabled, failure != .erase, failure != .resume, let ring else { return }
         do {
             try ring.recordSilentInput()
             refreshEvidence()
@@ -95,7 +99,7 @@ final class DictateLocalDiagnostics: ObservableObject {
     }
 
     func refreshEvidence() {
-        guard enabled, let ring else { latestSilentInput = nil; return }
+        guard enabled, failure != .erase, failure != .resume, let ring else { latestSilentInput = nil; return }
         do {
             latestSilentInput = try ring.latestSilentInput(after: observationStart)
         } catch {
@@ -108,7 +112,7 @@ final class DictateLocalDiagnostics: ObservableObject {
         switch failure {
         case .enable: setEnabled(true)
         case .erase: setEnabled(false)
-        case .unavailable, .write, .read: resume()
+        case .unavailable, .resume, .write, .read: resume()
         case nil: break
         }
     }

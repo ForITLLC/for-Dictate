@@ -47,7 +47,7 @@ def write_check_evidence(output, receipt):
         completed = (receipt.get("exitCode") == 0 and receipt.get("testSummaryComplete") is True
                      and receipt.get("timeout_cleanup_delegated") is False
                      and receipt.get("syntheticFixtureValid") is True
-                     and receipt.get("testCount") == receipt.get("expectedTestCount") == 93
+                     and receipt.get("testCount") == receipt.get("expectedTestCount") == 95
                      and receipt.get("failureCount") == 0)
         if not completed:
             raise ValueError("Check evidence requires completed, valid checks before retaining a fixture")
@@ -134,6 +134,7 @@ def main():
                 (folder / path.name).write_bytes(path.read_bytes())
         command = ["/usr/bin/xcrun", "swift", "test", "--package-path", str(package), "--jobs", "1"]
         environment = os.environ.copy()
+        environment["FORIT_DIAGNOSTICS_PREVIEWS"] = str(output / "diagnostics-previews.log")
         environment["FORIT_SYNTHETIC_HISTORY_FIXTURE_PATH"] = str(fixture)
         environment["FORIT_STATUS_ICON_EVIDENCE"] = str(output / "status-icon-previews")
         environment["FORIT_STATUS_ICON_APPICON"] = str(root / "VoiceInk/Assets.xcassets/AppIcon.appiconset/mac-128.png")
