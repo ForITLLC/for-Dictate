@@ -121,6 +121,7 @@ class TranscriptionPipeline {
             transcription.text = title
             transcription.duration = silentDuration
             transcription.transcriptionStatus = TranscriptionStatus.silentInput.rawValue
+            DictateLocalDiagnostics.shared.recordSilentInput()
             saveTranscriptionAndPostCompletion()
             logger.notice("Recording outcome=silent_input durationMs=\(Int(silentDuration * 1000), privacy: .public)")
             await onDismiss()

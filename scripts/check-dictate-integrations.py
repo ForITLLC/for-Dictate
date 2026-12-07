@@ -2,7 +2,7 @@
 """Run the app's synthetic integration tests without launching the app or its stores.
 
 Stages the listed, unmodified production helpers and XCTest fixtures as a temporary
-Swift package, including in-memory SwiftData checks. No third-party dependencies,
+Swift package, including the app’s pinned ForITCommon library and in-memory SwiftData checks. No
 application host, model download, user transcripts or clipboard access are involved.
 Run serially on the maintained Mac
 release runner; the real application compilation remains a separate required step.
@@ -28,8 +28,9 @@ import PackageDescription
 let package = Package(
     name: "DictateIntegrationChecks",
     platforms: [.macOS(.v15)],
+    dependencies: [.package(url: "https://github.com/ForITLLC/for-iCommon.git", revision: "COMMON_REVISION")],
     targets: [
-        .target(name: "VoiceInk"),
+        .target(name: "VoiceInk", dependencies: [.product(name: "ForITCommon", package: "for-iCommon")]),
         .testTarget(name: "DictateIntegrationTests", dependencies: ["VoiceInk"])
     ],
     swiftLanguageVersions: [.v5]
@@ -46,7 +47,7 @@ def write_check_evidence(output, receipt):
         completed = (receipt.get("exitCode") == 0 and receipt.get("testSummaryComplete") is True
                      and receipt.get("timeout_cleanup_delegated") is False
                      and receipt.get("syntheticFixtureValid") is True
-                     and receipt.get("testCount") == receipt.get("expectedTestCount") == 90
+                     and receipt.get("testCount") == receipt.get("expectedTestCount") == 95
                      and receipt.get("failureCount") == 0)
         if not completed:
             raise ValueError("Check evidence requires completed, valid checks before retaining a fixture")
@@ -116,7 +117,12 @@ def main():
     timed_out = False
     process = None
     try:
-        (package / "Package.swift").write_text(PACKAGE)
+        lock = root / "VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+        common = next(pin for pin in json.loads(lock.read_text())["pins"] if pin["identity"] == "for-icommon")
+        revision = common["state"]["revision"]
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("Missing ForITCommon commit in the app package lock")
+        (package / "Package.swift").write_text(PACKAGE.replace("COMMON_REVISION", revision))
         for destination, inputs in [("Sources/VoiceInk", sources), ("Tests/DictateIntegrationTests", tests)]:
             folder = package / destination
             folder.mkdir(parents=True)
@@ -128,6 +134,7 @@ def main():
                 (folder / path.name).write_bytes(path.read_bytes())
         command = ["/usr/bin/xcrun", "swift", "test", "--package-path", str(package), "--jobs", "1"]
         environment = os.environ.copy()
+        environment["FORIT_DIAGNOSTICS_PREVIEWS"] = str(output / "diagnostics-previews.log")
         environment["FORIT_SYNTHETIC_HISTORY_FIXTURE_PATH"] = str(fixture)
         environment["FORIT_STATUS_ICON_EVIDENCE"] = str(output / "status-icon-previews")
         environment["FORIT_STATUS_ICON_APPICON"] = str(root / "VoiceInk/Assets.xcassets/AppIcon.appiconset/mac-128.png")
