@@ -7,6 +7,7 @@ struct DiagnosticsSettingsView: View {
     @State private var logExportError: String = ""
 
     var body: some View {
+        LocalDiagnosticsSettingsRows(diagnostics: .shared)
         LabeledContent {
             HStack(spacing: 8) {
                 if let url = exportedLogURL {

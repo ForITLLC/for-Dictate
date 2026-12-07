@@ -15,7 +15,7 @@ The app-owned command is:
 
 `BUILD` is a required positive integer. `BUILD --plan` reads source metadata and
 prints a plan without native commands, network requests, credential probes or
-file writes. `BUILD --check-only` runs the 90 synthetic Swift checks through the
+file writes. `BUILD --check-only` runs the 93 synthetic Swift checks through the
 same inherited native job. `--upload` is rejected: Dictate's established channel
 is a Developer ID signed, notarized DMG, not TestFlight or an App Store upload.
 
@@ -83,7 +83,7 @@ This public-source API read does not schedule builds through GitHub Actions.
 
 ## Required checks and retained evidence
 
-The release keeps this sequence: exact 90 synthetic tests and a genuine producer
+The release keeps this sequence: exact 93 synthetic tests and a genuine producer
 fixture; pinned Whisper framework build; SDK package resolution and genuine
 `Package.resolved`; frozen package versions during the app build; zero compiler
 exit plus build-success marker; actual app bundle/version/build and no upstream
@@ -91,7 +91,7 @@ Sparkle feed; deepest-first nested signing followed by hardened-runtime app
 signing; strict signature/team and entitlements; app notarization Accepted,
 stapling/validation and Gatekeeper assessment; signed DMG with the same independent
 notarization/stapling/assessment; final DMG SHA-256 and public source attribution.
-The Common pin remains 0.31.9 at `352f567e839b8faf61b6df5840c5275b016addce`.
+The native checks use the same ForITCommon revision as the app package lock.
 
 The core's exit trap emits `build/forit-release/release-evidence.log`: a structured
 receipt containing the selected raw test, fixture, genuine resolver, actual

@@ -23,8 +23,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ForITLLC/for-iCommon.git",
       "state" : {
-        "revision" : "0b08571b1d94ddb055e6ec0c7365d8f1f34fab1e",
-        "version" : "0.33.1"
+        "revision" : "e914760c390c7cc7cb407741229514ae1d4eec1e",
+        "version" : "0.34.0"
       }
     },
     {
