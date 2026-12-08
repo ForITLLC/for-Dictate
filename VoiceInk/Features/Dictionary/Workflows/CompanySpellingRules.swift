@@ -4,13 +4,49 @@ import Foundation
 struct CompanySpellingRules: Equatable, Sendable {
     private var forms: [String: String] = [:]
     private var protectedForms: Set<String> = []
+    private var protectedWholeForms: Set<String> = []
+    private var qualifiedAliasSpellings: Set<String> = []
     private var longest = 0
 
-    mutating func protect(_ value: String) {
+    mutating func protect(_ value: String, includingOverlaps: Bool = true) {
         let tokens = Self.tokens(value.trimmingCharacters(in: Self.punctuation))
         guard !tokens.isEmpty else { return }
-        protectedForms.insert(tokens.joined(separator: " "))
+        let key = tokens.joined(separator: " ")
+        if includingOverlaps {
+            protectedForms.insert(key)
+        } else {
+            protectedWholeForms.insert(key)
+        }
         longest = max(longest, tokens.count)
+    }
+
+    /// Ordinary single words stay literal. A published multiword name or a qualified
+    /// alias still needs positive naming evidence in the transcript.
+    mutating func registerOrdinary(canonical: String, spelling: String, aliases: [String]) {
+        let name = Self.tokens(canonical)
+        guard !name.isEmpty else {
+            for alias in aliases { protect(alias, includingOverlaps: false) }
+            return
+        }
+        if name.count > 1 {
+            register(form: canonical, spelling: spelling)
+        } else {
+            protect(canonical, includingOverlaps: false)
+        }
+        for alias in aliases {
+            let words = Self.tokens(alias)
+            guard words != name else { continue }
+            let joinedName = name.count > 1 && words == [name.joined()]
+            if words.count > 1 || joinedName {
+                register(form: alias, spelling: spelling)
+                let parts = alias.split(whereSeparator: { $0.isWhitespace })
+                if parts.filter({ $0.first?.isUppercase == true }).count >= 2 {
+                    qualifiedAliasSpellings.insert(alias)
+                }
+            } else {
+                protect(alias, includingOverlaps: false)
+            }
+        }
     }
 
     static func hasDistinctiveSpelling(_ value: String) -> Bool {
@@ -24,7 +60,7 @@ struct CompanySpellingRules: Equatable, Sendable {
         let tokens = Self.tokens(form)
         guard !tokens.isEmpty else { return }
         let key = tokens.joined(separator: " ")
-        if let previous = forms[key], previous != spelling { protectedForms.insert(key) }
+        if let previous = forms[key], previous != spelling { protectedWholeForms.insert(key) }
         forms[key] = spelling
         longest = max(longest, tokens.count)
     }
@@ -77,9 +113,10 @@ struct CompanySpellingRules: Equatable, Sendable {
             guard prefix.location != NSNotFound, key.count == 1 else { return Token(range: $0.range, word: "") }
             return Token(range: NSRange(location: $0.range.location + prefix.location, length: prefix.length), word: key[0])
         }
-        // Reserve all personal/ambiguous spans before matching: a longer company alias must
-        // never consume a protected word that begins in its middle, or vice versa.
+        // Personal choices reserve every token. An ordinary or conflicting company
+        // form reserves its interior boundaries, so only a complete enclosing form may win.
         var reserved = IndexSet()
+        var interiorBoundaries = IndexSet()
         for start in tokens.indices where !tokens[start].word.isEmpty {
             var probe = ""
             for end in start..<min(tokens.count, start + longest) {
@@ -91,13 +128,16 @@ struct CompanySpellingRules: Equatable, Sendable {
                 }
                 probe += word
                 if protectedForms.contains(probe) { reserved.insert(integersIn: start...end) }
+                if start < end && protectedWholeForms.contains(probe) {
+                    interiorBoundaries.insert(integersIn: (start + 1)...end)
+                }
             }
         }
         var result = ""
         var copied = 0
         var index = 0
         while index < tokens.count {
-            guard !tokens[index].word.isEmpty else { index += 1; continue }
+            guard !tokens[index].word.isEmpty, !interiorBoundaries.contains(index) else { index += 1; continue }
             var words: [String] = []
             var match: (end: Int, range: NSRange, value: String?)?
             for last in index..<min(tokens.count, index + longest) {
@@ -105,11 +145,12 @@ struct CompanySpellingRules: Equatable, Sendable {
                 guard !token.word.isEmpty, !reserved.contains(last) else { break }
                 if last > index, !areAdjacent(tokens[last - 1], token, source: source) { break }
                 words.append(token.word)
+                if interiorBoundaries.contains(last + 1) { continue }
                 let key = words.joined(separator: " ")
                 let range = NSUnionRange(tokens[index].range, token.range)
                 let literal = source.substring(with: range)
                 // A user spelling, an ambiguity, or an ordinary unanchored occurrence remains literal.
-                if protectedForms.contains(key) {
+                if protectedWholeForms.contains(key) {
                     match = (last + 1, range, nil)
                 } else if let spelling = forms[key] {
                     let before = index > 0 && areAdjacent(tokens[index - 1], tokens[index], source: source)
@@ -120,7 +161,8 @@ struct CompanySpellingRules: Equatable, Sendable {
                     let ambiguousAcronym = spelling.allSatisfy(\.isUppercase)
                         && literal.lowercased() == spelling.lowercased()
                     let replace = literal == spelling || distinctiveCase || (!ambiguousAcronym &&
-                        Self.supportsChange(range, words: words, source: source, context: before))
+                        (qualifiedAliasSpellings.contains(literal) ||
+                         Self.supportsChange(range, words: words, source: source, context: before)))
                     match = (last + 1, range, replace ? spelling : nil)
                 }
             }

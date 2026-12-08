@@ -60,13 +60,13 @@ final class RecordingVocabularyTests: XCTestCase {
     private let beforeExpiry = Date(timeIntervalSince1970: 2_000_000_000)
     private let expiry = Date(timeIntervalSince1970: 2_000_000_100)
 
-    private func company(_ spelling: String) throws -> CompanyDictionarySnapshot {
+    private func company(_ spelling: String, aliases: [String] = ["synthetic alias"]) throws -> CompanyDictionarySnapshot {
         let timestamp = "2026-11-10T00:00:00.000Z"
         let object: [String: Any] = [
             "schemaVersion": 1, "companyId": CompanyDictionarySnapshot.supportCompanyID,
             "version": "\"synthetic-recording\"", "total": 1, "updated_at": timestamp, "canEdit": false,
             "terms": [["term_id": "10000000-0000-0000-0000-000000000001",
-                       "canonical_spelling": spelling, "spoken_forms": ["synthetic alias"], "meaning": "",
+                       "canonical_spelling": spelling, "spoken_forms": aliases, "meaning": "",
                        "kind": "product", "is_active": true, "revision": 1, "updated_at": timestamp]],
         ]
         return try JSONDecoder().decode(
@@ -107,8 +107,16 @@ final class RecordingVocabularyTests: XCTestCase {
         rules.register(form: "early light", spelling: "ProjectB")
         XCTAssertEqual(rules.correct("named early light"), "named early light")
         rules.register(form: "winter garden", spelling: "ProjectC")
+        rules.registerOrdinary(canonical: "Garden", spelling: "Garden", aliases: [])
+        XCTAssertEqual(rules.correct("named winter garden"), "named ProjectC")
+        XCTAssertEqual(rules.correct("we planted a garden"), "we planted a garden")
         rules.protect("garden")
         XCTAssertEqual(rules.correct("named winter garden"), "named winter garden")
+
+        rules.register(form: "silver early light", spelling: "ProjectD")
+        rules.register(form: "light show", spelling: "ProjectE")
+        XCTAssertEqual(rules.correct("named silver early light"), "named ProjectD")
+        XCTAssertEqual(rules.correct("named early light show"), "named early light show")
     }
 
     func testLetterAndNumberFormsAreScopedToKnownCanonicalAndProtectedByContext() {
@@ -168,6 +176,32 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(vocabulary.finalizeCompanySpelling("please open records from the shelf"),
                        "please open records from the shelf")
         XCTAssertEqual(vocabulary.finalizeCompanySpelling("please open synthetic alias"), "please open synthetic alias")
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling("named synthetic alias"), "named Records")
+
+        let qualified = try company("Records", aliases: ["Records Aviation"])
+        let qualifiedSnapshot = SharedVocabularyResolver.resolve(catalog: .init(revision: 1, terms: []),
+            preferences: .init(), personalWords: [], companySnapshot: qualified, companyValidUntil: .distantFuture)
+        let qualifiedWords = RecordingVocabulary(savedSnapshot: qualifiedSnapshot)
+        XCTAssertEqual(qualifiedWords.finalizeCompanySpelling("Records Aviation called"), "Records called")
+        XCTAssertEqual(qualifiedWords.finalizeCompanySpelling("named records aviation"), "named Records")
+        for literal in ["get the records", "open records aviation", "named records aviationist",
+                        "named records, aviation", "records aviation reports arrived"] {
+            XCTAssertEqual(qualifiedWords.finalizeCompanySpelling(literal), literal)
+        }
+        let explicitChoice = SharedVocabularyResolver.resolve(catalog: .init(revision: 1, terms: []),
+            preferences: .init(), personalWords: ["Aviation"], companySnapshot: qualified, companyValidUntil: .distantFuture)
+        XCTAssertEqual(RecordingVocabulary(savedSnapshot: explicitChoice).finalizeCompanySpelling("named records aviation"),
+                       "named records aviation")
+
+        let title = try company("Open Field", aliases: ["open field", "openfield", "pasture"])
+        let titleSnapshot = SharedVocabularyResolver.resolve(catalog: .init(revision: 1, terms: []),
+            preferences: .init(), personalWords: [], companySnapshot: title, companyValidUntil: .distantFuture)
+        let titleWords = RecordingVocabulary(savedSnapshot: titleSnapshot)
+        XCTAssertEqual(titleWords.finalizeCompanySpelling("named open field"), "named Open Field")
+        XCTAssertEqual(titleWords.finalizeCompanySpelling("cross the open field"), "cross the open field")
+        XCTAssertEqual(titleWords.finalizeCompanySpelling("Open field ahead"), "Open field ahead")
+        XCTAssertEqual(titleWords.finalizeCompanySpelling("named openfield"), "named Open Field")
+        XCTAssertEqual(titleWords.finalizeCompanySpelling("named pasture"), "named pasture")
     }
 
     func testPlainSavedTermsKeepPriorityDedupAndCorrection() async throws {

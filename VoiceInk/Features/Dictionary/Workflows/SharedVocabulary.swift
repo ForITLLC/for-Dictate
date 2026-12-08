@@ -391,8 +391,7 @@ enum SharedVocabularyResolver {
             // Ordinary titles (including product names) leave ordinary sentences unchanged.
             let fullPersonName = term.isPerson && term.spelling.split(separator: " ").count >= 2
             guard fullPersonName || CompanySpellingRules.hasDistinctiveSpelling(term.spelling) else {
-                rules.protect(term.spelling)
-                for form in term.aliases { rules.protect(form) }
+                rules.registerOrdinary(canonical: term.spelling, spelling: target, aliases: term.aliases)
                 continue
             }
             rules.register(form: term.spelling, spelling: target)
