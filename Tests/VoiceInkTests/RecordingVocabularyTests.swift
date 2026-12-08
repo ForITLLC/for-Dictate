@@ -198,7 +198,7 @@ final class RecordingVocabularyTests: XCTestCase {
         let container = try ModelContainer(for: schema, configurations: config)
         let writer = ModelContext(container)
         writer.insert(Transcription(text: userText, duration: 1, aiRequestSystemMessage: prompt,
-                                    aiRequestUserMessage: userText))
+                                    aiRequestUserMessage: vocabulary.enhancementUserMessage(userText)))
         try writer.save()
         let reader = ModelContext(container)
         let history = try XCTUnwrap(reader.fetch(FetchDescriptor<Transcription>()).first)
@@ -208,7 +208,12 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertTrue(storedPrompt.contains("Personal"))
         XCTAssertTrue(storedPrompt.contains("Screen Name"))
         XCTAssertTrue(storedPrompt.contains("Selected text"))
-        XCTAssertEqual(history.aiRequestUserMessage, spokenText)
+        let storedMessage = try XCTUnwrap(history.aiRequestUserMessage)
+        XCTAssertFalse(storedMessage.contains("Unspoken Tenant Name"))
+        XCTAssertTrue(storedMessage.contains("Personal"))
+        XCTAssertTrue(storedMessage.contains("Screen Name"))
+        XCTAssertTrue(storedMessage.hasSuffix(spokenText))
+        XCTAssertEqual(storedMessage.components(separatedBy: "Company").count, 2)
         XCTAssertEqual(history.text, spokenText)
     }
 

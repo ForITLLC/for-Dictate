@@ -74,6 +74,10 @@ struct RecordingVocabulary: Sendable {
         """
     }
 
+    func enhancementUserMessage(_ contextAndTranscript: String) -> String {
+        [userMessageBlock, contextAndTranscript].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     func enhancementPrompt(instructions: String, context: String = "") -> String {
         [instructions, enhancementSection, context].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }

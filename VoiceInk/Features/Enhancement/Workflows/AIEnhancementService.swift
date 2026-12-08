@@ -118,9 +118,7 @@ class AIEnhancementService: ObservableObject {
         context[.screen] = contextSnapshot?.screenText
 
         let boxes = PromptVariable.userMessage(transcript: text, referencing: prompt.variables, context: context)
-        return [vocabulary.userMessageBlock, boxes]
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
+        return vocabulary.enhancementUserMessage(boxes)
     }
 
     private func makeRequest(

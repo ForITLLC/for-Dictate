@@ -763,7 +763,8 @@ class AIService: ObservableObject {
 
     @MainActor
     func fetchOpenRouterModelsIfNeededForMigration() async {
-        guard openRouterModelCatalog.isEmpty,
+        guard ForITProviderPolicy.allowsEnhancement(.openRouter),
+            openRouterModelCatalog.isEmpty,
             APIKeyManager.shared.hasAPIKey(forProvider: AIProvider.openRouter.rawValue)
         else {
             return
@@ -774,7 +775,7 @@ class AIService: ObservableObject {
 
     @MainActor
     func fetchOpenRouterModels() async {
-        guard !isOpenRouterCatalogRefreshing else { return }
+        guard ForITProviderPolicy.allowsEnhancement(.openRouter), !isOpenRouterCatalogRefreshing else { return }
         isOpenRouterCatalogRefreshing = true
         defer { isOpenRouterCatalogRefreshing = false }
 

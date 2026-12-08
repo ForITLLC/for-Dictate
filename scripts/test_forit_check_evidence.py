@@ -43,7 +43,7 @@ class CheckEvidenceTests(unittest.TestCase):
             "schema": "forit.dictate.integration-tests.v1", "status": "PASS", "exitCode": 0,
             "sourceCommit": "a" * 40, "sourceSHA256": {"synthetic/source.swift": "b" * 64},
             "jobs": 1, "processGroup": "inherited", "timeoutSeconds": 600,
-            "expectedTestCount": 178, "testCount": 178, "failureCount": 0,
+            "expectedTestCount": 180, "testCount": 180, "failureCount": 0,
             "testSummaryComplete": True, "timeout_cleanup_delegated": False,
             "retained_package_relative_path": None, "syntheticFixtureValid": True,
             "syntheticFixtureSHA256": hashlib.sha256(self.data).hexdigest(),
@@ -64,7 +64,7 @@ class CheckEvidenceTests(unittest.TestCase):
         self.assertEqual(fixture["byteCount"], len(self.data))
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
         for expected, actual in (
-            (95, 95), (155, 155), (168, 168), (169, 169), (173, 173), (176, 176), (178, 177), (177, 178), (90, 90), (93, 93), (96, 96),
+            (95, 95), (155, 155), (168, 168), (169, 169), (173, 173), (176, 176), (180, 177), (177, 180), (90, 90), (93, 93), (96, 96),
             (63, 63), (76, 76), (78, 78), (80, 80), (81, 81), (82, 82), (83, 83), (84, 84), (85, 85), (86, 86),
         ):
             with self.subTest(expected=expected, actual=actual):

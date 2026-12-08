@@ -1,5 +1,5 @@
 {
-  "expectedTestCount": 178,
+  "expectedTestCount": 180,
   "sources": [
     "VoiceInk/Features/History/Models/HistorySuccessPolicy.swift",
     "VoiceInk/Features/History/Integrations/TinycastHistorySnapshot.swift",
@@ -11,6 +11,7 @@
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyService.swift",
     "VoiceInk/Infrastructure/Persistence/Models/VocabularyWord.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Paste/ClipboardPasteSession.swift",
+    "VoiceInk/Infrastructure/SystemIntegration/Paste/PasteReadWatcher.swift",
     "VoiceInk/Infrastructure/Audio/Devices/RecordingDeviceSession.swift",
     "VoiceInk/Features/Recording/Processing/RecordedInputSignal.swift",
     "VoiceInk/Core/Recording/RecordingState.swift",
@@ -31,6 +32,7 @@
     "VoiceInk/Features/Dictionary/Workflows/RecordingVocabulary.swift",
     "VoiceInk/Features/Dictionary/Workflows/RecordingVocabularyPreparation.swift",
     "VoiceInk/Features/Dictionary/Workflows/PhoneticVocabularyMatcher.swift",
+    "VoiceInk/Features/Dictionary/Workflows/EnglishLexicon.swift",
     "VoiceInk/Features/Dictionary/Workflows/VocabularyPhonetics.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",
     "VoiceInk/Features/Dictionary/Workflows/WordReplacementVariants.swift",
