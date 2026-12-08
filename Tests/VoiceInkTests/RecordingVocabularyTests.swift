@@ -135,6 +135,24 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(RecordingVocabulary(savedSnapshot: suppressed).finalizeCompanySpelling(phrase), phrase)
     }
 
+    func testExactInternalCaseIsRestoredOnlyForDistinctiveCanonicals() {
+        var rules = CompanySpellingRules()
+        rules.registerCanonical("QuietDesk", spelling: "QuietDesk")
+        XCTAssertEqual(rules.correct("check quietdesk today"), "check QuietDesk today")
+        rules.protect("quietdesk!")
+        XCTAssertEqual(rules.correct("check quietdesk!"), "check quietdesk!")
+    }
+
+    func testPlainTitleInTheDirectoryNeverOverridesOrdinaryUseEvenAfterAnActionVerb() throws {
+        let row = try company("Records")
+        let snapshot = SharedVocabularyResolver.resolve(catalog: .init(revision: 1, terms: []),
+            preferences: .init(), personalWords: [], companySnapshot: row, companyValidUntil: .distantFuture)
+        let vocabulary = RecordingVocabulary(savedSnapshot: snapshot)
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling("please open records from the shelf"),
+                       "please open records from the shelf")
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling("please open synthetic alias"), "please open synthetic alias")
+    }
+
     func testPlainSavedTermsKeepPriorityDedupAndCorrection() async throws {
         let vocabulary = RecordingVocabulary(
             savedTerms: ["  OpenAI ", "Personal Name", "Café", ""],

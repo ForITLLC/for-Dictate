@@ -12,6 +12,18 @@ final class ClipboardPasteSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testRevocationDuringKeyDelayReleasesCommandWithoutPostingPaste() async {
+        var eligible = true
+        var events: [ClipboardPasteKeyEvent] = []
+        let result = await ClipboardPasteCoordinator.postShortcut(
+            ownership: ownership, current: { self.original }, waitBetweenEvents: { eligible = false },
+            canPost: { eligible }, post: { events.append($0) }
+        )
+        XCTAssertEqual(result, .commandNotPosted)
+        XCTAssertEqual(events, [.commandDown, .commandUp])
+    }
+
+    @MainActor
     func testReplacementDuringPrePasteDelayNeverDispatches() async {
         var board = original
         var events: [ClipboardPasteKeyEvent] = []

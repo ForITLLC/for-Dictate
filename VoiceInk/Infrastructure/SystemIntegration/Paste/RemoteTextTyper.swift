@@ -22,7 +22,7 @@ enum RemoteTextTyper {
     // Matches the pacing used by the remote typing implementation in PR #701.
     private static let interKeyDelayNanoseconds: UInt64 = 5_000_000
 
-    static func type(_ text: String, sendKey: FinishAndSendKey) async -> Result {
+    static func type(_ text: String, sendKey: FinishAndSendKey, canPost: () -> Bool = { true }) async -> Result {
         guard !Task.isCancelled, AXIsProcessTrusted(),
             let source = CGEventSource(stateID: .privateState),
             let map = keyboardMap()
@@ -33,7 +33,7 @@ enum RemoteTextTyper {
 
         var postedKeys = 0
         for key in keys {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, canPost(),
                 let down = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: false)
             else { return postedKeys == 0 ? .notPosted : .partiallyPosted }

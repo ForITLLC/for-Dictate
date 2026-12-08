@@ -75,9 +75,10 @@ enum ClipboardPasteCoordinator {
         ownership: ClipboardPasteOwnership,
         current: () -> ClipboardPasteOwnership.Snapshot,
         waitBetweenEvents: () async -> Void,
+        canPost: () -> Bool = { true },
         post: (ClipboardPasteKeyEvent) -> Void
     ) async -> ClipboardPasteResult {
-        if let failure = failure(ownership: ownership, current: current) { return failure }
+        if let failure = failure(ownership: ownership, current: current, canPost: canPost) { return failure }
         var vIsDown = false
         post(.commandDown)
         defer {
@@ -86,17 +87,17 @@ enum ClipboardPasteCoordinator {
             post(.commandUp)
         }
         await waitBetweenEvents()
-        if let failure = failure(ownership: ownership, current: current) { return failure }
+        if let failure = failure(ownership: ownership, current: current, canPost: canPost) { return failure }
         post(.vDown)
         vIsDown = true
         await waitBetweenEvents()
-        if let failure = failure(ownership: ownership, current: current, partiallyPosted: true) {
+        if let failure = failure(ownership: ownership, current: current, canPost: canPost, partiallyPosted: true) {
             return failure
         }
         post(.vUp)
         vIsDown = false
         await waitBetweenEvents()
-        if let failure = failure(ownership: ownership, current: current, partiallyPosted: true) {
+        if let failure = failure(ownership: ownership, current: current, canPost: canPost, partiallyPosted: true) {
             return failure
         }
         return .commandPosted
@@ -105,10 +106,11 @@ enum ClipboardPasteCoordinator {
     private static func failure(
         ownership: ClipboardPasteOwnership,
         current: () -> ClipboardPasteOwnership.Snapshot,
+        canPost: () -> Bool = { true },
         partiallyPosted: Bool = false
     ) -> ClipboardPasteResult? {
         guard ownership.owns(current()) else { return .clipboardChanged }
-        guard !Task.isCancelled else {
+        guard !Task.isCancelled, canPost() else {
             return partiallyPosted ? .commandPartiallyPosted : .commandNotPosted
         }
         return nil
