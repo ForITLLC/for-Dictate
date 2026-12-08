@@ -75,7 +75,7 @@ class AudioTranscriptionService: ObservableObject {
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
             text = TranscriptionOutputFilter.filter(text, language: language)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            text = try await vocabulary.correctTranscription(text)
+            text = try await vocabulary.correctPersonalTranscription(text)
             let formattingConfiguration = ModeRuntimeResolver.transcriptionFormattingConfiguration(mode: mode)
 
             if formattingConfiguration.isTextFormattingEnabled {
@@ -132,9 +132,9 @@ class AudioTranscriptionService: ObservableObject {
                         vocabulary: vocabulary
                     )
                     let newTranscription = Transcription(
-                        text: originalText,
+                        text: vocabulary.finalizeCompanySpelling(originalText),
                         duration: duration,
-                        enhancedText: enhancementResult.text,
+                        enhancedText: vocabulary.finalizeCompanySpelling(enhancementResult.text),
                         audioFileURL: permanentURLString,
                         transcriptionModelName: model.displayName,
                         aiEnhancementModelName: enhancementConfiguration.modelName
@@ -168,7 +168,7 @@ class AudioTranscriptionService: ObservableObject {
                     let failureDescription = EnhancementFailureFormatter.description(for: error)
                     let failureMessage = EnhancementFailureFormatter.message(description: failureDescription)
                     let newTranscription = Transcription(
-                        text: originalText,
+                        text: vocabulary.finalizeCompanySpelling(originalText),
                         duration: duration,
                         enhancedText: failureMessage,
                         audioFileURL: permanentURLString,
@@ -200,7 +200,7 @@ class AudioTranscriptionService: ObservableObject {
                 }
             } else {
                 let newTranscription = Transcription(
-                    text: originalText,
+                    text: vocabulary.finalizeCompanySpelling(originalText),
                     duration: duration,
                     audioFileURL: permanentURLString,
                     transcriptionModelName: model.displayName,

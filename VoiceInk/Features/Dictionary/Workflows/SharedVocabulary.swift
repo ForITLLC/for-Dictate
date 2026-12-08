@@ -130,13 +130,14 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
     private let wordsWithoutCompany: [String]?
     private let omittedWithoutCompany: Int?
     private let companyLease: CompanyVocabularyLease?
+    private let resolvedCompanyRules: CompanySpellingRules
     private let resolvedCompanyCoverage: CompanyVocabularyCoverage
 
     init(
         revision: Int, words: [String], omittedCount: Int,
         companyValidUntil: Date? = nil, wordsWithoutCompany: [String]? = nil,
         omittedWithoutCompany: Int? = nil, companyLease: CompanyVocabularyLease? = nil,
-        companyCoverage: CompanyVocabularyCoverage = .none
+        companyCoverage: CompanyVocabularyCoverage = .none, companyRules: CompanySpellingRules = .init()
     ) {
         self.revision = revision
         resolvedWords = words
@@ -145,6 +146,7 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
         self.wordsWithoutCompany = wordsWithoutCompany
         self.omittedWithoutCompany = omittedWithoutCompany
         self.companyLease = companyValidUntil == nil ? nil : (companyLease ?? CompanyVocabularyLease())
+        resolvedCompanyRules = companyRules
         resolvedCompanyCoverage = companyCoverage
     }
 
@@ -169,6 +171,11 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
     var providerWords: [String] {
         guard companyValidUntil != nil else { return resolvedWords }
         return wordsWithoutCompany ?? []
+    }
+
+    func companyRules(at date: Date) -> CompanySpellingRules {
+        guard let companyValidUntil, date < companyValidUntil, companyLease?.isValid == true else { return .init() }
+        return resolvedCompanyRules
     }
 
     func words(at date: Date) -> [String] {
@@ -214,12 +221,12 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
     }
 }
 
-/// Recognition-only projection. Full Support metadata stays with the company
-/// client; this service does not retain aliases, meanings or a second catalog.
+/// Bounded correction spellings and their spoken forms. Rich dictionary metadata stays with the client.
 struct CompanyVocabularyProjection: Equatable, Sendable {
     struct Term: Equatable, Sendable {
         let id: String
         let spelling: String
+        let aliases: [String]
     }
 
     let terms: [Term]
@@ -237,7 +244,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
             guard let spelling = try? SharedVocabularyResolver.validatedTerm(term.canonicalSpelling) else {
                 return nil
             }
-            return Term(id: term.id, spelling: spelling)
+            return Term(id: term.id, spelling: spelling, aliases: term.spokenForms.compactMap { try? SharedVocabularyResolver.validatedTerm($0) })
         }
         self.validUntil = validUntil
         activeTermCount = active.count
@@ -276,7 +283,7 @@ enum SharedVocabularyResolver {
         catalog: SharedVocabularyCatalog,
         preferences: SharedVocabularyPreferences,
         personalWords: [String],
-        company: CompanyVocabularyProjection?
+        company: CompanyVocabularyProjection?, replacementLiterals: [String] = []
     ) -> ResolvedVocabularySnapshot {
         var personal: [String: String] = [:]
         for raw in personalWords.prefix(SharedVocabularyLimits.personalTerms).sorted() {
@@ -365,18 +372,30 @@ enum SharedVocabularyResolver {
             eligibleTermCount: companyCandidateKeys.count,
             includedTermCount: companyCandidateKeys.intersection(includedKeys).count
         )
-        return withCompany(resolved, baseline: baseline, company: company, coverage: coverage)
+        var rules = CompanySpellingRules()
+        let replacements = [String](personal.keys) + preferences.suppressed + Array(preferences.overrides.keys)
+            + Array(preferences.overrides.values) + replacementLiterals
+        for literal in replacements { rules.protect(literal) }
+        for term in orderedCompany {
+            let source = key(term.spelling)
+            let target = preferences.overrides[source] ?? term.spelling
+            guard !suppressed.contains(source), personal[source] == nil,
+                  companyCandidateKeys.contains(key(target)), includedKeys.contains(key(target)) else { continue }
+            rules.registerCanonical(term.spelling, spelling: target)
+            for alias in term.aliases { rules.register(form: alias, spelling: target) }
+        }
+        return withCompany(resolved, baseline: baseline, company: company, coverage: coverage, rules: rules)
     }
 
     private static func withCompany(
         _ resolved: ResolvedVocabularySnapshot, baseline: ResolvedVocabularySnapshot,
-        company: CompanyVocabularyProjection, coverage: CompanyVocabularyCoverage
+        company: CompanyVocabularyProjection, coverage: CompanyVocabularyCoverage, rules: CompanySpellingRules = .init()
     ) -> ResolvedVocabularySnapshot {
         return .init(
             revision: resolved.revision, words: resolved.words, omittedCount: resolved.omittedCount,
             companyValidUntil: company.validUntil, wordsWithoutCompany: baseline.words,
             omittedWithoutCompany: baseline.omittedCount, companyLease: company.lease,
-            companyCoverage: coverage
+            companyCoverage: coverage, companyRules: rules
         )
     }
 

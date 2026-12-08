@@ -75,6 +75,7 @@ class TranscriptionPipeline {
         }
         let model = transcriptionConfiguration.model
         var finalText: String?
+        var outputVocabulary = RecordingVocabulary()
         var responseError: String?
         var outputForDelivery: OutputRuntimeConfiguration?
         var responseConfig: EnhancementRuntimeConfiguration?
@@ -143,6 +144,7 @@ class TranscriptionPipeline {
                 )
             }
             let vocabulary = vocabularyPreparation.finish()
+            outputVocabulary = vocabulary
             text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
 
@@ -159,7 +161,7 @@ class TranscriptionPipeline {
                 text = processedText
             }
 
-            text = try await vocabulary.correctTranscription(text)
+            text = try await vocabulary.correctPersonalTranscription(text)
             if shouldCancel() {
                 await finishCanceledTranscription()
                 return
@@ -336,6 +338,7 @@ class TranscriptionPipeline {
             TranscriptionDelivery.Request(
                 transcription: transcription,
                 text: finalText,
+                vocabulary: outputVocabulary,
                 output: outputForDelivery ?? outputConfiguration(),
                 responseConfig: responseConfig,
                 responseError: responseError,
@@ -351,6 +354,12 @@ class TranscriptionPipeline {
             )
         )
 
+        if transcription.transcriptionStatus == TranscriptionStatus.completed.rawValue {
+            transcription.text = outputVocabulary.finalizeCompanySpelling(transcription.text)
+            if responseError == nil, let enhanced = transcription.enhancedText {
+                transcription.enhancedText = outputVocabulary.finalizeCompanySpelling(enhanced)
+            }
+        }
         saveTranscriptionAndPostCompletion()
     }
 

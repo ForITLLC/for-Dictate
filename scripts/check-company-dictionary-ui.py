@@ -19,6 +19,9 @@ FIXTURES = ("signedout", "empty", "full", "stale", "error", "loading", "search",
             "signin", "browser-wait", "keyboard-close", "close", "cancel", "signout")
 SOURCES = (
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabulary.swift",
+    "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",
+    "VoiceInk/Features/Dictionary/Workflows/WordReplacementVariants.swift",
+    "VoiceInk/Infrastructure/Persistence/Models/WordReplacement.swift",
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyCatalogLock.swift",
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyService.swift",
     "VoiceInk/Infrastructure/Persistence/Models/VocabularyWord.swift",

@@ -24,6 +24,7 @@ final class SharedVocabularyService: ObservableObject {
     private var saveObserver: NSObjectProtocol?
     private var configurationID = UUID()
     private var personalWords: [String] = []
+    private var replacementLiterals: [String]? = []
     private var preferencesWarning: String?
     private var companyProjection: CompanyVocabularyProjection?
 
@@ -44,6 +45,7 @@ final class SharedVocabularyService: ObservableObject {
         guard modelContext !== context else { return }
         if let saveObserver { NotificationCenter.default.removeObserver(saveObserver) }
         modelContext = context
+        refreshReplacementLiterals(from: context)
         let configurationID = UUID()
         self.configurationID = configurationID
         let containerID = ObjectIdentifier(context.container)
@@ -61,6 +63,7 @@ final class SharedVocabularyService: ObservableObject {
                     let context = self.modelContext,
                     ObjectIdentifier(context.container) == containerID
                 else { return }
+                self.refreshReplacementLiterals(from: context)
                 self.refreshPersonalWords(from: context)
             }
         }
@@ -68,6 +71,21 @@ final class SharedVocabularyService: ObservableObject {
         // fall between initial snapshot construction and observer installation.
         loadFiles()
         refreshPersonalWords(from: context)
+    }
+
+    /// Rebuild on configuration and model saves, outside the recording callback.
+    private func refreshReplacementLiterals(from context: ModelContext) {
+        guard context.container.schema.entities.contains(where: { $0.name == "WordReplacement" }) else {
+            replacementLiterals = []
+            return
+        }
+        let committed = ModelContext(context.container)
+        do {
+            let records = try committed.fetch(FetchDescriptor<WordReplacement>())
+            replacementLiterals = records.flatMap { WordReplacementVariants.parse($0.originalText) + [$0.replacementText] }
+        } catch {
+            replacementLiterals = nil
+        }
     }
 
     func refreshPersonalWords(from context: ModelContext) {
@@ -215,7 +233,7 @@ final class SharedVocabularyService: ObservableObject {
     private func publishSnapshot() {
         let snapshot = SharedVocabularyResolver.resolve(
             catalog: catalog, preferences: preferences, personalWords: personalWords,
-            company: companyProjection
+            company: replacementLiterals == nil ? nil : companyProjection, replacementLiterals: replacementLiterals ?? []
         )
         if cache.snapshot != snapshot { cache.replace(with: snapshot) }
         if omittedCount != snapshot.omittedCount { omittedCount = snapshot.omittedCount }

@@ -9,6 +9,7 @@ final class TranscriptionDelivery {
     struct Request {
         let transcription: Transcription
         let text: String?
+        let vocabulary: RecordingVocabulary
         let output: OutputRuntimeConfiguration
         let responseConfig: EnhancementRuntimeConfiguration?
         let responseError: String?
@@ -49,7 +50,7 @@ final class TranscriptionDelivery {
 
         if let text = request.text {
             let sendKey = request.sendAfterPaste ? FinishAndSendSettings.selectedKey : request.output.autoSendKey
-            await paste(text, sendKey: sendKey, actions: actions)
+            await paste(text, vocabulary: request.vocabulary, sendKey: sendKey, actions: actions)
         } else {
             await actions.dismiss()
         }
@@ -76,7 +77,7 @@ final class TranscriptionDelivery {
         } else if let text = item.text,
             item.responseConfig != nil
         {
-            await actions.showResponse(text, item.transcription.aiRequestSystemMessage)
+            await actions.showResponse(item.vocabulary.finalizeCompanySpelling(text), item.transcription.aiRequestSystemMessage)
         } else {
             await actions.failResponse("No response was generated.")
         }
@@ -99,13 +100,12 @@ final class TranscriptionDelivery {
             return
         }
 
-        let commandText = text
         let finishAndSendKey: FinishAndSendKey = item.sendAfterPaste ? FinishAndSendSettings.selectedKey : .none
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
         Task {
-            await runCustomCommand(command: command, commandText: commandText, finishAndSendKey: finishAndSendKey)
+            await runCustomCommand(command: command, commandText: item.vocabulary.finalizeCompanySpelling(text), finishAndSendKey: finishAndSendKey)
         }
     }
 
@@ -164,14 +164,13 @@ final class TranscriptionDelivery {
         String(format: "%.3f", duration)
     }
 
-    private func paste(_ text: String, sendKey: FinishAndSendKey, actions: Actions) async {
-        let textToPaste = text
+    private func paste(_ text: String, vocabulary: RecordingVocabulary, sendKey: FinishAndSendKey, actions: Actions) async {
         let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
-        let pastedText = textToPaste + (appendSpace ? " " : "")
         actions.setState(.idle)
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
+        let pastedText = vocabulary.finalizeCompanySpelling(text) + (appendSpace ? " " : "")
         let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey)
 
         Task { @MainActor in
