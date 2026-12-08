@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import XCTest
 @testable import VoiceInk
 
@@ -96,16 +97,35 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertTrue(RecordingVocabulary(savedTerms: ["A&B <C>"]).enhancementSection.contains("A&amp;B &lt;C&gt;"))
     }
 
-    func testOnlyFinalCorrectionReceivesSignedInWordsEvenBeforeRevocation() async throws {
-        let vocabulary = bound(clock: Clock(beforeExpiry)).addingScreenNames(["Screen Name"])
+    func testOnlyFinalCorrectionReceivesCompanyWordsAndCleanupHistoryRetainsTheUsersWords() async throws {
+        let vocabulary = RecordingVocabulary(savedSnapshot: .init(
+            revision: 1, words: ["Personal", "Unspoken Tenant Name", "Company"], omittedCount: 0,
+            companyValidUntil: .distantFuture, wordsWithoutCompany: ["Personal"]
+        ), screenNames: ["Screen Name"])
         XCTAssertEqual(vocabulary.terms, ["Personal", "Screen Name"])
-        XCTAssertFalse(vocabulary.enhancementSection.contains("Company"))
-        XCTAssertTrue(vocabulary.enhancementSection.contains("Personal"))
-        let result = try await vocabulary.correctTranscription("ordinary user text", using: { text, terms in
-            XCTAssertEqual(terms, ["Personal", "Company", "Screen Name"])
+        let spokenText = "I used the word Company in this recording."
+        let userText = try await vocabulary.correctTranscription(spokenText, using: { text, terms in
+            XCTAssertEqual(terms, ["Personal", "Unspoken Tenant Name", "Company", "Screen Name"])
             return text
         })
-        XCTAssertEqual(result, "ordinary user text")
+        let prompt = vocabulary.enhancementPrompt(instructions: "Tidy the transcript.", context: "Selected text")
+        let schema = Schema([Transcription.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: config)
+        let writer = ModelContext(container)
+        writer.insert(Transcription(text: userText, duration: 1, aiRequestSystemMessage: prompt,
+                                    aiRequestUserMessage: userText))
+        try writer.save()
+        let reader = ModelContext(container)
+        let history = try XCTUnwrap(reader.fetch(FetchDescriptor<Transcription>()).first)
+        let storedPrompt = try XCTUnwrap(history.aiRequestSystemMessage)
+        XCTAssertFalse(storedPrompt.contains("Unspoken Tenant Name"))
+        XCTAssertFalse(storedPrompt.contains("Company"))
+        XCTAssertTrue(storedPrompt.contains("Personal"))
+        XCTAssertTrue(storedPrompt.contains("Screen Name"))
+        XCTAssertTrue(storedPrompt.contains("Selected text"))
+        XCTAssertEqual(history.aiRequestUserMessage, spokenText)
+        XCTAssertEqual(history.text, spokenText)
     }
 
     func testSignOutPublicationRevokesCapturedRecordingAndPrompt() throws {

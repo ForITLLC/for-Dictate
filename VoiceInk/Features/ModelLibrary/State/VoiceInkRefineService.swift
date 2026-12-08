@@ -186,8 +186,7 @@ final class VoiceInkRefineService: ObservableObject {
         return try await Self.inferenceClient.enhance(
             transcript: transcript,
             modelDirectory: snapshotURL,
-            systemPrompt: [model.systemPrompt, vocabulary.enhancementSection]
-                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            systemPrompt: vocabulary.enhancementPrompt(instructions: model.systemPrompt)
         )
     }
 
