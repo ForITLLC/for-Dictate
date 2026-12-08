@@ -78,36 +78,32 @@ struct RecordingVocabulary: Sendable {
         [instructions, enhancementSection, context].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
-    /// Correct off the main actor, then check eligibility again before publication.
+    /// File replay and other immediate consumers use the same two steps as recording and import.
     func correctTranscription(_ text: String) async throws -> String {
-        try await correctTranscription(text, using: { text, vocabulary in
-            try await Self.correctOffMainActor(text, vocabulary: vocabulary)
-        })
+        let personalText = try await correctPersonalTranscription(text)
+        return finalizeCompanySpelling(personalText)
     }
 
-    /// Internal async seam permits gated lifetime/cancellation tests without a model.
-    func correctTranscription(
+    func correctPersonalTranscription(
         _ text: String,
-        using correct: @Sendable (String, [String]) async throws -> String
+        using correct: @Sendable (String, [String]) async throws -> String = Self.correctOffMainActor
     ) async throws -> String {
         try Task.checkCancellation()
-        guard !text.isEmpty else { return text }
-        let vocabulary = localCorrectionTerms
-        guard !vocabulary.isEmpty else { return text }
-        let output = try await correct(text, vocabulary)
+        let local = terms
+        guard !text.isEmpty, !local.isEmpty else { return text }
+        let output = try await correct(text, local)
         try Task.checkCancellation()
-        let current = localCorrectionTerms
-        guard current != vocabulary else { return output }
-        guard !current.isEmpty else { return text }
-
-        // Retry once from the original transcript, never from stale corrected text.
-        let fallback = try await correct(text, current)
-        try Task.checkCancellation()
-        guard localCorrectionTerms == current else { return text }
-        return fallback
+        return output
     }
 
-    private static func correctOffMainActor(_ text: String, vocabulary: [String]) async throws -> String {
+    /// Read the captured lease at delivery, after asynchronous correction and optional cleanup.
+    func finalizeCompanySpelling(_ text: String) -> String {
+        let rules = savedSnapshot.companyRules(at: now())
+        let output = rules.correct(text)
+        return output == text || rules == savedSnapshot.companyRules(at: now()) ? output : text
+    }
+
+    static func correctOffMainActor(_ text: String, vocabulary: [String]) async throws -> String {
         let correction = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let started = Date()

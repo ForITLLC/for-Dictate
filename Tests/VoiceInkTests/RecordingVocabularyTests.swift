@@ -66,7 +66,7 @@ final class RecordingVocabularyTests: XCTestCase {
             "schemaVersion": 1, "companyId": CompanyDictionarySnapshot.supportCompanyID,
             "version": "\"synthetic-recording\"", "total": 1, "updated_at": timestamp, "canEdit": false,
             "terms": [["term_id": "10000000-0000-0000-0000-000000000001",
-                       "canonical_spelling": spelling, "spoken_forms": [], "meaning": "",
+                       "canonical_spelling": spelling, "spoken_forms": ["synthetic alias"], "meaning": "",
                        "kind": "product", "is_active": true, "revision": 1, "updated_at": timestamp]],
         ]
         return try JSONDecoder().decode(
@@ -77,13 +77,62 @@ final class RecordingVocabularyTests: XCTestCase {
     private func bound(
         local: [String] = ["Personal"], clock: Clock, lease: CompanyVocabularyLease = CompanyVocabularyLease()
     ) -> RecordingVocabulary {
-        RecordingVocabulary(
+        var rules = CompanySpellingRules()
+        rules.register(form: "Quiet Alias", spelling: "Company")
+        return RecordingVocabulary(
             savedSnapshot: .init(
                 revision: 1, words: local + ["Company"], omittedCount: 0,
                 companyValidUntil: expiry, wordsWithoutCompany: local,
-                omittedWithoutCompany: 0, companyLease: lease
+                omittedWithoutCompany: 0, companyLease: lease, companyRules: rules
             ), now: { clock.read() }
         )
+    }
+
+    func testExplicitCompanyFormsMatchLongestWithoutChainingOrCrossingAWordBoundary() {
+        var rules = CompanySpellingRules()
+        rules.register(form: "green", spelling: "ShortName")
+        rules.register(form: "green desk", spelling: "LongName")
+        rules.register(form: "LongName", spelling: "Unrelated")
+        XCTAssertEqual(rules.correct("open green desk, then open green."), "open LongName, then open ShortName.")
+        XCTAssertEqual(rules.correct("open evergreen desks"), "open evergreen desks")
+        XCTAssertEqual(rules.correct("open green@example.org"), "open green@example.org")
+        XCTAssertEqual(rules.correct("open. green desk"), "open. green desk")
+    }
+
+    func testOrdinaryOccurrencesAndConflictingOrPersonalSpansArePreserved() {
+        var rules = CompanySpellingRules()
+        rules.register(form: "dawn", spelling: "Daytool")
+        XCTAssertEqual(rules.correct("we left before dawn"), "we left before dawn")
+        rules.register(form: "early light", spelling: "ProjectA")
+        rules.register(form: "early light", spelling: "ProjectB")
+        XCTAssertEqual(rules.correct("named early light"), "named early light")
+        rules.register(form: "winter garden", spelling: "ProjectC")
+        rules.protect("garden")
+        XCTAssertEqual(rules.correct("named winter garden"), "named winter garden")
+    }
+
+    func testLetterAndNumberFormsAreScopedToKnownCanonicalAndProtectedByContext() {
+        var rules = CompanySpellingRules()
+        rules.registerCanonical("PQZ", spelling: "PQZ")
+        rules.registerCanonical("Workshop 8", spelling: "Workshop 8")
+        XCTAssertEqual(rules.correct("use p q z now"), "use PQZ now")
+        XCTAssertEqual(rules.correct("named workshop eight today"), "named Workshop 8 today")
+        XCTAssertEqual(rules.correct("my workshop eight miles away"), "my workshop eight miles away")
+        XCTAssertEqual(rules.correct("use q p z now"), "use q p z now")
+    }
+
+    func testSupportProjectionUsesActiveAliasesAndHonorsPersonalSuppression() throws {
+        let row = try company("SyntheticCo")
+        let catalog = SharedVocabularyCatalog(revision: 1, terms: ["Local"])
+        let enabled = SharedVocabularyResolver.resolve(catalog: catalog, preferences: .init(), personalWords: [],
+            companySnapshot: row, companyValidUntil: .distantFuture)
+        let alias = try XCTUnwrap(row.terms.first?.spokenForms.first)
+        let phrase = "named " + alias
+        XCTAssertEqual(RecordingVocabulary(savedSnapshot: enabled).finalizeCompanySpelling(phrase), "named SyntheticCo")
+        let suppressed = SharedVocabularyResolver.resolve(catalog: catalog,
+            preferences: .init(suppressed: ["SyntheticCo"]), personalWords: [],
+            companySnapshot: row, companyValidUntil: .distantFuture)
+        XCTAssertEqual(RecordingVocabulary(savedSnapshot: suppressed).finalizeCompanySpelling(phrase), phrase)
     }
 
     func testPlainSavedTermsKeepPriorityDedupAndCorrection() async throws {
@@ -104,8 +153,8 @@ final class RecordingVocabularyTests: XCTestCase {
         ), screenNames: ["Screen Name"])
         XCTAssertEqual(vocabulary.terms, ["Personal", "Screen Name"])
         let spokenText = "I used the word Company in this recording."
-        let userText = try await vocabulary.correctTranscription(spokenText, using: { text, terms in
-            XCTAssertEqual(terms, ["Personal", "Unspoken Tenant Name", "Company", "Screen Name"])
+        let userText = try await vocabulary.correctPersonalTranscription(spokenText, using: { text, terms in
+            XCTAssertEqual(terms, ["Personal", "Screen Name"])
             return text
         })
         let prompt = vocabulary.enhancementPrompt(instructions: "Tidy the transcript.", context: "Selected text")
@@ -216,124 +265,75 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(preparation.finish().localCorrectionTerms, ["Personal", "Screen Name"])
     }
 
-    func testRevocationDuringCorrectionDiscardsResultAndRecomputesOriginalOnce() async throws {
+    func testRevocationDuringPersonalCorrectionDropsCompanyResultAtPublication() async throws {
         let lease = CompanyVocabularyLease()
         let vocabulary = bound(clock: Clock(beforeExpiry), lease: lease)
         let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
+        let task = Task { try await vocabulary.correctPersonalTranscription("named Quiet Alias", using: { text, terms in
             await gate.correct(text, terms: terms)
         }) }
         await gate.waitForCall(1)
         lease.invalidate()
-        await gate.release("stale company correction")
-        await gate.waitForCall(2)
-        await gate.release("local correction")
-        let output = try await task.value
-        XCTAssertEqual(output, "local correction")
+        await gate.release("named Quiet Alias")
+        let personal = try await task.value
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling(personal), personal)
         let calls = await gate.calls
-        XCTAssertEqual(calls, [.init(text: "original", terms: ["Personal", "Company"]),
-                               .init(text: "original", terms: ["Personal"])])
+        XCTAssertEqual(calls.map(\.terms), [["Personal"]])
     }
 
-    func testExpiryDuringCorrectionDiscardsResultBeforePublication() async throws {
+    func testExpiryDuringCleanupLeavesOriginalReadyForDelivery() {
         let clock = Clock(beforeExpiry)
         let vocabulary = bound(clock: clock)
-        let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
-            await gate.correct(text, terms: terms)
-        }) }
-        await gate.waitForCall(1)
+        let personal = "named Quiet Alias"
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling(personal), "named Company")
         clock.set(expiry)
-        await gate.release("stale company correction")
-        await gate.waitForCall(2)
-        await gate.release("local correction")
-        let output = try await task.value
-        XCTAssertEqual(output, "local correction")
-        let calls = await gate.calls
-        XCTAssertEqual(calls.map(\.terms), [["Personal", "Company"], ["Personal"]])
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling(personal), personal)
     }
 
-    func testRevokedCompanyOnlyCorrectionReturnsOriginalWithoutSecondPass() async throws {
+    func testRevokedCompanyOnlyCorrectionReturnsOriginal() async throws {
         let lease = CompanyVocabularyLease()
         let vocabulary = bound(local: [], clock: Clock(beforeExpiry), lease: lease)
-        let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
-            await gate.correct(text, terms: terms)
-        }) }
-        await gate.waitForCall(1)
         lease.invalidate()
-        await gate.release("stale company correction")
-        let output = try await task.value
-        XCTAssertEqual(output, "original")
-        let count = await gate.calls.count
-        XCTAssertEqual(count, 1)
+        let result = try await vocabulary.correctTranscription("named Quiet Alias")
+        XCTAssertEqual(result, "named Quiet Alias")
     }
 
-    func testUnstableFallbackReturnsOriginalWithoutLooping() async throws {
-        let clock = Clock(beforeExpiry)
-        let vocabulary = bound(clock: clock)
-        let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
-            await gate.correct(text, terms: terms)
-        }) }
-        await gate.waitForCall(1)
-        clock.set(expiry)
-        await gate.release("stale company correction")
-        await gate.waitForCall(2)
-        // A clock rollback changes eligibility again while the bounded retry waits.
-        clock.set(beforeExpiry)
-        await gate.release("unstable fallback correction")
-        let output = try await task.value
-        XCTAssertEqual(output, "original")
-        let calls = await gate.calls
-        XCTAssertEqual(calls.count, 2)
-        XCTAssertEqual(calls.map(\.text), ["original", "original"])
+    func testFreshCompanyOnlyCorrectionUsesSuppliedAliasWithoutProviderTerms() async throws {
+        let vocabulary = bound(local: [], clock: Clock(beforeExpiry))
+        XCTAssertTrue(vocabulary.terms.isEmpty)
+        let result = try await vocabulary.correctTranscription("named Quiet Alias")
+        XCTAssertEqual(result, "named Company")
     }
 
-    func testCancellationRejectsLateInitialCorrectionCallback() async {
-        let lease = CompanyVocabularyLease()
-        let vocabulary = bound(clock: Clock(beforeExpiry), lease: lease)
+    func testCancellationRejectsLatePersonalCorrectionCallback() async {
+        let vocabulary = bound(clock: Clock(beforeExpiry))
         let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
+        let task = Task { try await vocabulary.correctPersonalTranscription("original", using: { text, terms in
             await gate.correct(text, terms: terms)
         }) }
         await gate.waitForCall(1)
         task.cancel()
-        lease.invalidate()
         await gate.release("late callback")
         do {
             _ = try await task.value
-            XCTFail("Cancellation must propagate instead of publishing or retrying a late result.")
+            XCTFail("Cancellation must propagate.")
         } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
-        let count = await gate.calls.count
-        XCTAssertEqual(count, 1)
     }
 
-    func testCancellationRejectsLateFallbackCorrectionCallback() async {
-        let lease = CompanyVocabularyLease()
-        let vocabulary = bound(clock: Clock(beforeExpiry), lease: lease)
-        let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
-            await gate.correct(text, terms: terms)
-        }) }
-        await gate.waitForCall(1)
-        lease.invalidate()
-        await gate.release("stale company correction")
-        await gate.waitForCall(2)
-        task.cancel()
-        await gate.release("late fallback callback")
-        do {
-            _ = try await task.value
-            XCTFail("Cancellation must propagate from the fallback too.")
-        } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
-        let count = await gate.calls.count
-        XCTAssertEqual(count, 2)
+    func testPersonalCorrectionNeverReceivesCompanyAliases() async throws {
+        let vocabulary = bound(clock: Clock(beforeExpiry))
+        let result = try await vocabulary.correctPersonalTranscription("named Quiet Alias", using: { text, terms in
+            XCTAssertEqual(terms, ["Personal"])
+            return text
+        })
+        XCTAssertEqual(result, "named Quiet Alias")
+        XCTAssertEqual(vocabulary.finalizeCompanySpelling(result), "named Company")
     }
 
     func testStablePersonalCorrectionPublishesOnceAndEmptyVocabularySkipsWork() async throws {
         let vocabulary = RecordingVocabulary(savedTerms: ["Personal"])
         let gate = CorrectionGate()
-        let task = Task { try await vocabulary.correctTranscription("original", using: { text, terms in
+        let task = Task { try await vocabulary.correctPersonalTranscription("original", using: { text, terms in
             await gate.correct(text, terms: terms)
         }) }
         await gate.waitForCall(1)
@@ -342,7 +342,7 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(output, "personal correction")
         let count = await gate.calls.count
         XCTAssertEqual(count, 1)
-        let empty = try await RecordingVocabulary().correctTranscription("original", using: { _, _ in
+        let empty = try await RecordingVocabulary().correctPersonalTranscription("original", using: { _, _ in
             XCTFail("Empty vocabulary must not start correction work.")
             return "unexpected"
         })

@@ -62,7 +62,7 @@ restoration, key release and clipboard-independent direct typing. The maintained
 integration checker includes them alongside the previous 52 tests and the 13
 Foundation-only recording-device session tests, four menu-bar icon cases and
 two vocabulary timing observation cases and eight company-dictionary DTO cases
-and 15 recording-vocabulary lifetime/cancellation cases (169 total). The
+and 19 recording-vocabulary lifetime/cancellation cases (173 total). The
 recording-device tests cover
 following macOS input changes, deferred switches and stale-session cancellation
 without opening audio devices.

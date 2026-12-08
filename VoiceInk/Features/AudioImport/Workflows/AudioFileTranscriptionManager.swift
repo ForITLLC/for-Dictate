@@ -181,7 +181,7 @@ class AudioTranscriptionManager: ObservableObject {
             let modelOutput = text
             text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            text = try await vocabulary.correctTranscription(text)
+            text = try await vocabulary.correctPersonalTranscription(text)
 
             let modeMetadata = transcriptionConfiguration.metadata
             let formattingConfiguration = ModeRuntimeResolver.transcriptionFormattingConfiguration(mode: mode)
@@ -221,10 +221,10 @@ class AudioTranscriptionManager: ObservableObject {
                         vocabulary: vocabulary
                     )
                     transcription = Transcription(
-                        text: cleanedText,
+                        text: vocabulary.finalizeCompanySpelling(cleanedText),
                         rawText: modelOutput,
                         duration: duration,
-                        enhancedText: enhancementResult.text,
+                        enhancedText: vocabulary.finalizeCompanySpelling(enhancementResult.text),
                         audioFileURL: permanentURL.absoluteString,
                         transcriptionModelName: currentModel.displayName,
                         aiEnhancementModelName: enhancementConfiguration.modelName
@@ -242,7 +242,7 @@ class AudioTranscriptionManager: ObservableObject {
                 } catch {
                     let failureMessage = EnhancementFailureFormatter.message(for: error)
                     transcription = Transcription(
-                        text: cleanedText,
+                        text: vocabulary.finalizeCompanySpelling(cleanedText),
                         rawText: modelOutput,
                         duration: duration,
                         enhancedText: failureMessage,
@@ -259,7 +259,7 @@ class AudioTranscriptionManager: ObservableObject {
                 }
             } else {
                 transcription = Transcription(
-                    text: cleanedText,
+                    text: vocabulary.finalizeCompanySpelling(cleanedText),
                     rawText: modelOutput,
                     duration: duration,
                     audioFileURL: permanentURL.absoluteString,
