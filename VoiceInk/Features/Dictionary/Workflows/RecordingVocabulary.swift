@@ -23,12 +23,15 @@ struct RecordingVocabulary: Sendable {
         self.now = now
     }
 
-    /// Resolve each new use. Materialized provider payloads and delivered text
-    /// are independent copies; invalidating a lease cannot retroactively erase them.
-    var terms: [String] {
+    /// Hints available to speech providers and enhancement prompts, which may persist in history.
+    var terms: [String] { includingScreenNames(savedSnapshot.providerWords) }
+
+    /// Only the on-device final correction consumes the authenticated company dictionary.
+    var localCorrectionTerms: [String] { includingScreenNames(savedSnapshot.words(at: now())) }
+
+    private func includingScreenNames(_ savedTerms: [String]) -> [String] {
         var seen = Set<String>()
-        // Saved spellings win collisions and retain priority when providers limit hints.
-        return (savedSnapshot.words(at: now()) + screenTerms).compactMap { value in
+        return (savedTerms + screenTerms).compactMap { value in
             let term = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             let key = term.precomposedStringWithCanonicalMapping.lowercased()
             guard !term.isEmpty, seen.insert(key).inserted else { return nil }
@@ -71,18 +74,18 @@ struct RecordingVocabulary: Sendable {
     ) async throws -> String {
         try Task.checkCancellation()
         guard !text.isEmpty else { return text }
-        let vocabulary = terms
+        let vocabulary = localCorrectionTerms
         guard !vocabulary.isEmpty else { return text }
         let output = try await correct(text, vocabulary)
         try Task.checkCancellation()
-        let current = terms
+        let current = localCorrectionTerms
         guard current != vocabulary else { return output }
         guard !current.isEmpty else { return text }
 
         // Retry once from the original transcript, never from stale corrected text.
         let fallback = try await correct(text, current)
         try Task.checkCancellation()
-        guard terms == current else { return text }
+        guard localCorrectionTerms == current else { return text }
         return fallback
     }
 
