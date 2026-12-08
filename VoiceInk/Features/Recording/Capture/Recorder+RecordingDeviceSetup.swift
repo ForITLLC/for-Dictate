@@ -89,7 +89,7 @@ extension Recorder {
             return
         }
         let selectedChannels = deviceManager.selectedInputChannels(for: targetDeviceID)
-        let outcome: DeviceSwitchOutcome? = await withCheckedContinuation { continuation in
+        let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<DeviceSwitchOutcome?, Never>) in
             audioSetupQueue.async {
                 // Only the thread-safe lease crosses queues, not manager state.
                 guard request.lease.isValid else {
