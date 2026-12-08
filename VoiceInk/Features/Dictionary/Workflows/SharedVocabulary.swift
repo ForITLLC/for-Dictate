@@ -395,7 +395,7 @@ enum SharedVocabularyResolver {
                 for form in term.aliases { rules.protect(form) }
                 continue
             }
-            rules.registerCanonical(term.spelling, spelling: target)
+            rules.register(form: term.spelling, spelling: target)
             for alias in term.aliases { rules.register(form: alias, spelling: target) }
         }
         return withCompany(resolved, baseline: baseline, company: company, coverage: coverage, rules: rules)

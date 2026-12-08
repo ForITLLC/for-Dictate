@@ -20,31 +20,6 @@ struct CompanySpellingRules: Equatable, Sendable {
             (letters.count >= 2 && letters.allSatisfy { $0.isUppercase })
     }
 
-    mutating func registerCanonical(_ source: String, spelling: String) {
-        register(form: source, spelling: spelling)
-        let letters = Array(source)
-        var parts = ""
-        for (index, character) in letters.enumerated() {
-            if index > 0, letters[index - 1].isLowercase, character.isUppercase { parts += " " }
-            parts.append(character)
-        }
-        if parts != source { register(form: parts, spelling: spelling) }
-        if (2...8).contains(source.count), source.allSatisfy({ $0.isUppercase }) {
-            register(form: source.map(String.init).joined(separator: " "), spelling: spelling)
-        }
-        let words = source.split(separator: " ").map(String.init)
-        guard words.count > 1, words.contains(where: { $0.allSatisfy(\.isNumber) }) else { return }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .spellOut
-        let spoken = words.map { word -> String in
-            guard let number = Int(word), number >= 0, word == String(number),
-                  let form = formatter.string(from: NSNumber(value: number)) else { return word }
-            return form
-        }
-        register(form: spoken.joined(separator: " "), spelling: spelling)
-    }
-
     mutating func register(form: String, spelling: String) {
         let tokens = Self.tokens(form)
         guard !tokens.isEmpty else { return }
@@ -65,7 +40,7 @@ struct CompanySpellingRules: Equatable, Sendable {
     /// Identical spellings, initials spoken one letter at a time and a supplied name context
     /// are positive evidence. Bare ordinary phrases and homophones retain the speaker's words.
     private static func supportsChange(_ range: NSRange, words: [String], source: NSString,
-                                       context: String, following: String) -> Bool {
+                                       context: String) -> Bool {
         let raw = source.substring(with: range)
         if words.count > 1 && words.allSatisfy({ $0.count == 1 }) { return true }
         if raw.contains(where: { $0.isUppercase }) && range.location > 0 {
@@ -74,11 +49,8 @@ struct CompanySpellingRules: Equatable, Sendable {
             // Two capitalized components inside a sentence provide proper-name evidence.
             if parts.filter({ $0.first?.isUppercase == true }).count >= 2 { return true }
         }
-        return namingCues.contains(context) || ["app", "application", "team", "company"].contains(following)
+        return context == "named" || context == "called"
     }
-
-    private static let namingCues: Set<String> = ["called", "named", "company", "client", "customer", "product",
-                                                   "app", "vendor", "colleague", "contact", "launch", "open"]
 
     private static let lexemes = try! NSRegularExpression(pattern: #"[^\s]+"#)
     private static let punctuation = CharacterSet(charactersIn: ".,!?;:\"“”‘’()[]")
@@ -142,12 +114,13 @@ struct CompanySpellingRules: Equatable, Sendable {
                 } else if let spelling = forms[key] {
                     let before = index > 0 && areAdjacent(tokens[index - 1], tokens[index], source: source)
                         ? tokens[index - 1].word : ""
-                    let after = last + 1 < tokens.count && areAdjacent(token, tokens[last + 1], source: source)
-                        ? tokens[last + 1].word : ""
                     let distinctiveCase = !literal.contains(where: { $0.isWhitespace })
                         && literal.lowercased() == spelling.lowercased() && Self.hasDistinctiveSpelling(spelling)
-                    let replace = literal == spelling || distinctiveCase || Self.supportsChange(range, words: words, source: source,
-                                                                             context: before, following: after)
+                        && !spelling.allSatisfy(\.isUppercase)
+                    let ambiguousAcronym = spelling.allSatisfy(\.isUppercase)
+                        && literal.lowercased() == spelling.lowercased()
+                    let replace = literal == spelling || distinctiveCase || (!ambiguousAcronym &&
+                        Self.supportsChange(range, words: words, source: source, context: before))
                     match = (last + 1, range, replace ? spelling : nil)
                 }
             }

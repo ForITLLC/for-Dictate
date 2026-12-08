@@ -78,7 +78,7 @@ struct CompanyDictionaryView: View {
                             }
                             if !term.meaning.isEmpty { Text(term.meaning).textSelection(.enabled) }
                             if (try? SharedVocabularyResolver.validatedTerm(term.canonicalSpelling)) == nil {
-                                Text("Available to read; too long or unsupported as a dictation hint.")
+                                Text("Available to read. This spelling exceeds the limits for local correction.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -94,7 +94,7 @@ struct CompanyDictionaryView: View {
             Section {
                 if connection.client.snapshot != nil {
                     let coverage = vocabulary.companyCoverage
-                    Text("\(coverage.includedTermCount) company spellings added to your dictation vocabulary.")
+                    Text("\(coverage.includedTermCount) company entries fit your local vocabulary settings.")
                         .accessibilityIdentifier("dictate.companyDictionary.coverage")
                     if coverage.omittedTermCount > 0 {
                         Text("\(coverage.omittedTermCount) spellings are excluded by your choices or the supported limits.")
@@ -102,9 +102,9 @@ struct CompanyDictionaryView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text("Company vocabulary currently feeds Whisper and AI cleanup. Parakeet recognition support is still being validated; connecting does not change your engine or enable cleanup.")
+                Text("Dictate applies eligible company spellings on this Mac after transcription and optional cleanup.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Recognition engines use a limited subset. Your personal words and existing spelling choices take precedence.")
+                Text("Correction uses distinctive names and approved spoken forms. Your personal words and spelling choices take precedence.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if connection.client.isStale {
                     Text("This saved copy can be out of date while Support is unavailable. Company terms stop being used when this sign-in expires.")
