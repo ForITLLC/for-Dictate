@@ -240,6 +240,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
     }
 
     var isCurrentlyRecording: Bool { isRecording }
+    var currentDevice: AudioDeviceID { currentDeviceID }
 
     /// Atomic capture status, safe to snapshot on the serial hardware queue after a switch.
     var isCapturingAudio: Bool { recordingActive.load(ordering: .acquiring) }
