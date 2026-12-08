@@ -60,6 +60,10 @@ struct RecordingVocabulary: Sendable {
         """
     }
 
+    func enhancementPrompt(instructions: String, context: String = "") -> String {
+        [instructions, enhancementSection, context].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     /// Correct off the main actor, then check eligibility again before publication.
     func correctTranscription(_ text: String) async throws -> String {
         try await correctTranscription(text, using: { text, vocabulary in

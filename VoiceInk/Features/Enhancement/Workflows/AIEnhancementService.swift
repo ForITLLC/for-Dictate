@@ -150,8 +150,6 @@ class AIEnhancementService: ObservableObject {
                 ""
             }
 
-        let customVocabularySection = vocabulary.enhancementSection
-
         let contextBlocks = [selectedTextContext, clipboardContext, screenCaptureContext]
             .filter { !$0.isEmpty }
 
@@ -166,9 +164,7 @@ class AIEnhancementService: ObservableObject {
                 ""
             }
 
-        return [prompt.finalPromptText, customVocabularySection, contextSection]
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
+        return vocabulary.enhancementPrompt(instructions: prompt.finalPromptText, context: contextSection)
     }
 
     private func makeRequest(
