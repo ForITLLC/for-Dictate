@@ -11,6 +11,7 @@
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyService.swift",
     "VoiceInk/Infrastructure/Persistence/Models/VocabularyWord.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Paste/ClipboardPasteSession.swift",
+    "VoiceInk/Infrastructure/SystemIntegration/Paste/ClipboardManager.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Paste/PasteReadWatcher.swift",
     "VoiceInk/Infrastructure/Audio/Devices/RecordingDeviceSession.swift",
     "VoiceInk/Features/Recording/Processing/RecordedInputSignal.swift",
