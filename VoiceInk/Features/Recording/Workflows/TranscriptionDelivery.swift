@@ -20,39 +20,43 @@ final class TranscriptionDelivery {
     struct Actions {
         let setState: (RecordingState) -> Void
         let dismiss: () async -> Void
+        let shouldCancel: () -> Bool
         let sendFollowUp: (String, Transcription) async -> Void
         let showResponse: (String, String?) async -> Void
         let failResponse: (String) async -> Void
     }
 
-    func deliver(_ request: Request, actions: Actions) async {
+    enum Completion { case finished, canceledBeforeDelivery }
+
+    func deliver(_ request: Request, actions: Actions) async -> Completion {
+        guard !actions.shouldCancel(), !Task.isCancelled else { return .canceledBeforeDelivery }
         guard request.transcription.transcriptionStatus == TranscriptionStatus.completed.rawValue else {
             await actions.dismiss()
-            return
+            return .finished
         }
 
         if request.isAssistantFollowUp {
             await deliverFollowUp(request, actions: actions)
-            return
+            return .finished
         }
 
         if request.output.outputMode == .respond,
             request.responseConfig != nil || request.responseError != nil
         {
             await deliverResponse(request, actions: actions)
-            return
+            return .finished
         }
 
         if request.output.outputMode == .customCommand {
-            await deliverCustomCommand(request, actions: actions)
-            return
+            return await deliverCustomCommand(request, actions: actions)
         }
 
         if let text = request.text {
             let sendKey = request.sendAfterPaste ? FinishAndSendSettings.selectedKey : request.output.autoSendKey
-            await paste(text, vocabulary: request.vocabulary, sendKey: sendKey, actions: actions)
+            return await paste(text, vocabulary: request.vocabulary, sendKey: sendKey, actions: actions)
         } else {
             await actions.dismiss()
+            return .finished
         }
     }
 
@@ -83,12 +87,12 @@ final class TranscriptionDelivery {
         }
     }
 
-    private func deliverCustomCommand(_ item: Request, actions: Actions) async {
+    private func deliverCustomCommand(_ item: Request, actions: Actions) async -> Completion {
         guard let text = item.text else {
             notifyCustomCommandFailure(CustomCommandDeliveryError.noTextToDeliver)
             SoundManager.shared.playStopSound()
             await actions.dismiss()
-            return
+            return .finished
         }
 
         guard let customCommand = item.output.customCommand,
@@ -97,19 +101,22 @@ final class TranscriptionDelivery {
             notifyCustomCommandFailure(CustomCommandDeliveryError.commandNotConfigured)
             SoundManager.shared.playStopSound()
             await actions.dismiss()
-            return
+            return .finished
         }
 
         let finishAndSendKey: FinishAndSendKey = item.sendAfterPaste ? FinishAndSendSettings.selectedKey : .none
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
-        Task {
-            await runCustomCommand(command: command, commandText: item.vocabulary.finalizeCompanySpelling(text), finishAndSendKey: finishAndSendKey)
-        }
+        guard !actions.shouldCancel(), !Task.isCancelled else { return .canceledBeforeDelivery }
+        // A user-configured executable receives only the original/personal transcript.
+        await runCustomCommand(command: command, commandText: text, finishAndSendKey: finishAndSendKey,
+                               shouldCancel: actions.shouldCancel)
+        return .finished
     }
 
-    private func runCustomCommand(command: String, commandText: String, finishAndSendKey: FinishAndSendKey) async {
+    private func runCustomCommand(command: String, commandText: String, finishAndSendKey: FinishAndSendKey,
+                                  shouldCancel: () -> Bool) async {
         let startTime = Date()
         logger.notice("Custom command started")
 
@@ -131,6 +138,7 @@ final class TranscriptionDelivery {
             if finishAndSendKey.isEnabled {
                 // Let the target app finish pasting before sending.
                 try await Task.sleep(nanoseconds: 150_000_000)
+                guard !shouldCancel(), !Task.isCancelled else { return }
                 CursorPaster.performSendKey(finishAndSendKey)
             }
         } catch {
@@ -153,26 +161,33 @@ final class TranscriptionDelivery {
         String(format: "%.3f", duration)
     }
 
-    private func paste(_ text: String, vocabulary: RecordingVocabulary, sendKey: FinishAndSendKey, actions: Actions) async {
+    private func paste(_ text: String, vocabulary: RecordingVocabulary, sendKey: FinishAndSendKey, actions: Actions) async -> Completion {
         let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
         actions.setState(.idle)
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
-        guard !Task.isCancelled else { return }
+        guard !actions.shouldCancel(), !Task.isCancelled else { return .canceledBeforeDelivery }
         let pastedText = text + (appendSpace ? " " : "")
-        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey, vocabulary: vocabulary)
+        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey, vocabulary: vocabulary,
+                                                       shouldCancel: actions.shouldCancel)
+        let pasteOutcome = await withTaskCancellationHandler {
+            await pasteTask.value
+        } onCancel: { pasteTask.cancel() }
 
-        Task { @MainActor in
-            let pasteOutcome = await pasteTask.value
-
-            if sendKey.isEnabled && pasteOutcome.result.didPostPasteCommand {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                if let generation = pasteOutcome.autoLearnGeneration {
-                    await AutoLearnService.shared.cancelForAutoSend(generation: generation)
-                }
-                CursorPaster.performSendKey(sendKey)
-            }
+        if (actions.shouldCancel() || Task.isCancelled),
+            pasteOutcome.result != .commandPosted && pasteOutcome.result != .commandPartiallyPosted {
+            return .canceledBeforeDelivery
         }
+        if sendKey.isEnabled && pasteOutcome.result.didPostPasteCommand {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !actions.shouldCancel(), !Task.isCancelled else { return .finished }
+            if let generation = pasteOutcome.autoLearnGeneration {
+                await AutoLearnService.shared.cancelForAutoSend(generation: generation)
+            }
+            guard !actions.shouldCancel(), !Task.isCancelled else { return .finished }
+            CursorPaster.performSendKey(sendKey)
+        }
+        return .finished
     }
 }

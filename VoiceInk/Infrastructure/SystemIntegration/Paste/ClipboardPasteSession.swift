@@ -54,20 +54,23 @@ enum ClipboardPasteCoordinator {
         ownership: ClipboardPasteOwnership?,
         current: () -> ClipboardPasteOwnership.Snapshot,
         waitBeforePaste: () async -> Void,
+        canPost: () -> Bool = { true },
         dispatch: () async -> ClipboardPasteResult
     ) async -> ClipboardPasteResult {
+        guard !Task.isCancelled, canPost() else { return .commandNotPosted }
         guard let ownership else { return await dispatch() }
         await waitBeforePaste()
-        if let failure = failure(ownership: ownership, current: current) { return failure }
+        if let failure = failure(ownership: ownership, current: current, canPost: canPost) { return failure }
         return await dispatch()
     }
 
     static func postAppleScript(
         ownership: ClipboardPasteOwnership,
         current: () -> ClipboardPasteOwnership.Snapshot,
+        canPost: () -> Bool = { true },
         post: () -> Bool
     ) -> ClipboardPasteResult {
-        if let failure = failure(ownership: ownership, current: current) { return failure }
+        if let failure = failure(ownership: ownership, current: current, canPost: canPost) { return failure }
         return post() ? .commandPosted : .commandNotPosted
     }
 

@@ -105,7 +105,9 @@ class VoiceInkEngine: NSObject, ObservableObject {
     private(set) var activeRecordingStartID: UUID?
     private var resourceCleanupDepth = 0
     private var activePipelineTranscriptionID: UUID?
-    private var canceledPipelineTranscriptionIDs = Set<UUID>()
+    // A queued delivery keeps its own cancellation state across recorder dismissal and reuse.
+    private final class PipelineCancellation { var requested = false }
+    private var activePipelineCancellation: PipelineCancellation?
     private var activeRecordingUseCase: RecordingUseCase = .newSession
     private var activePipelineUseCase: RecordingUseCase = .newSession
     private var activeRecordingContextStore: RecordingContextSnapshotStore?
@@ -261,6 +263,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             let recordingUseCase: RecordingUseCase = canContinueAssistantSession ? .assistantFollowUp : .newSession
 
             activePipelineTranscriptionID = nil
+            activePipelineCancellation = nil
             shouldCancelRecording = false
             partialTranscript = ""
             activeRecordingUseCase = recordingUseCase
@@ -630,11 +633,10 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
         let transcriptionID = transcription.id
         activePipelineTranscriptionID = transcriptionID
-        let shouldCancel = { [weak self] in
-            guard let self else { return false }
-            return self.canceledPipelineTranscriptionIDs.contains(transcriptionID)
-                || (self.activePipelineTranscriptionID == transcriptionID && self.shouldCancelRecording)
-        }
+        let cancellation = PipelineCancellation()
+        cancellation.requested = shouldCancelRecording
+        activePipelineCancellation = cancellation
+        let shouldCancel = { cancellation.requested }
 
         let vocabularyPreparation = contextStore?.vocabularyPreparation ?? RecordingVocabularyPreparation(
             savedVocabulary: CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
@@ -717,7 +719,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
         )
 
         defer {
-            canceledPipelineTranscriptionIDs.remove(transcriptionID)
+            if activePipelineCancellation === cancellation { activePipelineCancellation = nil }
         }
 
         guard activePipelineTranscriptionID == transcriptionID else { return }
@@ -749,6 +751,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     // MARK: - Cancellation
 
     func cancelRecording() async {
+        activePipelineCancellation?.requested = true
         let shouldFinishSessionImmediately: Bool
         switch recordingState {
         case .starting, .recording:
@@ -776,7 +779,8 @@ class VoiceInkEngine: NSObject, ObservableObject {
         cancelCurrentSession()
         activeRecordingStartID = nil
         activePipelineTranscriptionID = nil
-        canceledPipelineTranscriptionIDs.removeAll()
+        activePipelineCancellation?.requested = true
+        activePipelineCancellation = nil
         shouldCancelRecording = false
         partialTranscript = ""
         assistantSession.reset()
@@ -791,12 +795,6 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
     private func requestRecordingCancellation() {
         shouldCancelRecording = true
-
-        if (recordingState == .transcribing || recordingState == .enhancing),
-            let activePipelineTranscriptionID
-        {
-            canceledPipelineTranscriptionIDs.insert(activePipelineTranscriptionID)
-        }
 
         cancelCurrentSession()
     }

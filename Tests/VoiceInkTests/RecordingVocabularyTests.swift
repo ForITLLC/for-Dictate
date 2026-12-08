@@ -93,7 +93,7 @@ final class RecordingVocabularyTests: XCTestCase {
         rules.register(form: "green", spelling: "ShortName")
         rules.register(form: "green desk", spelling: "LongName")
         rules.register(form: "LongName", spelling: "Unrelated")
-        XCTAssertEqual(rules.correct("open green desk, then open green."), "open LongName, then open ShortName.")
+        XCTAssertEqual(rules.correct("named green desk, then named green."), "named LongName, then named ShortName.")
         XCTAssertEqual(rules.correct("open evergreen desks"), "open evergreen desks")
         XCTAssertEqual(rules.correct("open green@example.org"), "open green@example.org")
         XCTAssertEqual(rules.correct("open. green desk"), "open. green desk")
@@ -113,8 +113,11 @@ final class RecordingVocabularyTests: XCTestCase {
 
     func testLetterAndNumberFormsAreScopedToKnownCanonicalAndProtectedByContext() {
         var rules = CompanySpellingRules()
-        rules.registerCanonical("PQZ", spelling: "PQZ")
-        rules.registerCanonical("Workshop 8", spelling: "Workshop 8")
+        rules.register(form: "PQZ", spelling: "PQZ")
+        rules.register(form: "p q z", spelling: "PQZ")
+        rules.register(form: "Workshop 8", spelling: "Workshop 8")
+        XCTAssertEqual(rules.correct("named workshop eight today"), "named workshop eight today")
+        rules.register(form: "workshop eight", spelling: "Workshop 8")
         XCTAssertEqual(rules.correct("use p q z now"), "use PQZ now")
         XCTAssertEqual(rules.correct("named workshop eight today"), "named Workshop 8 today")
         XCTAssertEqual(rules.correct("my workshop eight miles away"), "my workshop eight miles away")
@@ -137,10 +140,24 @@ final class RecordingVocabularyTests: XCTestCase {
 
     func testExactInternalCaseIsRestoredOnlyForDistinctiveCanonicals() {
         var rules = CompanySpellingRules()
-        rules.registerCanonical("QuietDesk", spelling: "QuietDesk")
+        rules.register(form: "QuietDesk", spelling: "QuietDesk")
         XCTAssertEqual(rules.correct("check quietdesk today"), "check QuietDesk today")
         rules.protect("quietdesk!")
         XCTAssertEqual(rules.correct("check quietdesk!"), "check quietdesk!")
+    }
+
+    func testNeverInfersWordsFromCapitalBoundariesOrOrdinaryUppercaseHomographs() {
+        var rules = CompanySpellingRules()
+        rules.register(form: "AtIt", spelling: "AtIt")
+        rules.register(form: "CAN", spelling: "CAN")
+        rules.register(form: "quiet room", spelling: "QuietDesk")
+        XCTAssertEqual(rules.correct("I called at it yesterday"), "I called at it yesterday")
+        XCTAssertEqual(rules.correct("we can do this"), "we can do this")
+        XCTAssertEqual(rules.correct("open quiet room today"), "open quiet room today")
+        XCTAssertEqual(rules.correct("the quiet room team won"), "the quiet room team won")
+        XCTAssertEqual(rules.correct("use c a n today"), "use c a n today")
+        XCTAssertEqual(rules.correct("named can"), "named can")
+        XCTAssertEqual(rules.correct("please check atit"), "please check AtIt")
     }
 
     func testPlainTitleInTheDirectoryNeverOverridesOrdinaryUseEvenAfterAnActionVerb() throws {

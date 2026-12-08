@@ -12,6 +12,19 @@ final class ClipboardPasteSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testUserCancellationDuringFocusWaitAbortsWithoutCancelingTheOwningTask() async {
+        var userCanceled = false
+        var dispatched = false
+        let result = await ClipboardPasteCoordinator.deliver(
+            ownership: ownership, current: { self.original }, waitBeforePaste: { userCanceled = true },
+            canPost: { !userCanceled }, dispatch: { dispatched = true; return .commandPosted }
+        )
+        XCTAssertFalse(Task.isCancelled)
+        XCTAssertFalse(dispatched)
+        XCTAssertEqual(result, .commandNotPosted)
+    }
+
+    @MainActor
     func testRevocationDuringKeyDelayReleasesCommandWithoutPostingPaste() async {
         var eligible = true
         var events: [ClipboardPasteKeyEvent] = []

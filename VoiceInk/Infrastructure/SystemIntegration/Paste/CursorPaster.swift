@@ -35,12 +35,14 @@ class CursorPaster {
     @MainActor
     @discardableResult
     static func startPasteAtCursor(_ text: String, sendKey: FinishAndSendKey = .none,
-                                   vocabulary: RecordingVocabulary? = nil) -> Task<PasteOutcome, Never> {
+                                   vocabulary: RecordingVocabulary? = nil,
+                                   shouldCancel: @escaping () -> Bool = { false }) -> Task<PasteOutcome, Never> {
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let previousPasteTask = pasteQueueTask
         let sessionTask = Task { @MainActor in
             await previousPasteTask?.value
-            return await performPasteSession(text, sendKey: sendKey, requestedAt: requestedAt, vocabulary: vocabulary)
+            return await performPasteSession(text, sendKey: sendKey, requestedAt: requestedAt, vocabulary: vocabulary,
+                                             shouldCancel: shouldCancel)
         }
 
         pasteQueueTask = Task { @MainActor in
@@ -60,7 +62,7 @@ class CursorPaster {
 
     @MainActor
     private static func performPasteSession(_ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval,
-                                            vocabulary: RecordingVocabulary?) async -> (
+                                            vocabulary: RecordingVocabulary?, shouldCancel: @escaping () -> Bool) async -> (
         outcome: PasteOutcome, clipboardRestoreTask: Task<Void, Never>?
     ) {
         let startedAt = ProcessInfo.processInfo.systemUptime
@@ -87,7 +89,8 @@ class CursorPaster {
             }
         }
         if method == .remoteTyping && !smartPunctuation { await wait(prePasteDelay) }
-        guard !Task.isCancelled else { return (PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil), nil) }
+        func canceled() -> Bool { Task.isCancelled || shouldCancel() }
+        guard !canceled() else { return (PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil), nil) }
         let safeText = textToDeliver
         let correctedText = vocabulary?.finalizeCompanySpelling(safeText) ?? safeText
         func prepared(_ value: String) -> String {
@@ -96,7 +99,7 @@ class CursorPaster {
         let fallback = prepared(safeText)
         let scoped = prepared(correctedText)
         func allowed(_ value: String) -> Bool {
-            !Task.isCancelled && (value == fallback || vocabulary?.permitsCompanyCorrection == true)
+            !canceled() && (value == fallback || vocabulary?.permitsCompanyCorrection == true)
         }
         textToDeliver = allowed(scoped) ? scoped : fallback
         let shouldRestoreClipboard = pasteboard != nil
@@ -131,15 +134,16 @@ class CursorPaster {
                 return clipboardSnapshot(from: pasteboard)
             },
             waitBeforePaste: { if !smartPunctuation { await wait(prePasteDelay) } },
+            canPost: { allowed(textToDeliver) },
             dispatch: { await dispatch(textToDeliver, ownership: clipboardOwnership) }
         )
         // If expiry/sign-out won the wait, replace only the clipboard generation we still own.
         // Retry the safe text only before any paste or typing was posted.
-        if textToDeliver != fallback && !allowed(textToDeliver) {
-            var canRetry = !Task.isCancelled && pasteResult == .commandNotPosted
+        if canceled() || (textToDeliver != fallback && !allowed(textToDeliver)) {
+            var canRetry = !canceled() && pasteResult == .commandNotPosted
             if let pasteboard, let staged = clipboardOwnership {
                 if staged.owns(clipboardSnapshot(from: pasteboard)) {
-                    if !Task.isCancelled {
+                    if !canceled() {
                         clipboardOwnership = stage(fallback, on: pasteboard)
                         canRetry = canRetry && clipboardOwnership != nil
                     } else {
@@ -222,6 +226,7 @@ class CursorPaster {
             return ClipboardPasteCoordinator.postAppleScript(
                 ownership: clipboardOwnership,
                 current: { clipboardSnapshot(from: NSPasteboard.general) },
+                canPost: canPost,
                 post: { pasteUsingAppleScript(sessionID: sessionID) }
             )
         case .standard:

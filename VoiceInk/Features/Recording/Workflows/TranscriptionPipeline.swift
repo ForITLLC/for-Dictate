@@ -64,7 +64,7 @@ class TranscriptionPipeline {
         outputConfiguration: @escaping () -> OutputRuntimeConfiguration,
         sendAfterPaste: Bool = false,
         onStateChange: @escaping (RecordingState) -> Void,
-        shouldCancel: () -> Bool,
+        shouldCancel: @escaping () -> Bool,
         onCancel: @escaping () async -> Void,
         onDismiss: @escaping () async -> Void,
         assistant: AssistantHooks = .inactive
@@ -334,7 +334,7 @@ class TranscriptionPipeline {
             return
         }
 
-        await delivery.deliver(
+        let completion = await delivery.deliver(
             TranscriptionDelivery.Request(
                 transcription: transcription,
                 text: finalText,
@@ -348,12 +348,17 @@ class TranscriptionPipeline {
             actions: TranscriptionDelivery.Actions(
                 setState: onStateChange,
                 dismiss: onDismiss,
+                shouldCancel: shouldCancel,
                 sendFollowUp: assistant.sendFollowUp,
                 showResponse: assistant.showResponse,
                 failResponse: assistant.failResponse
             )
         )
 
+        if completion == .canceledBeforeDelivery {
+            await finishCanceledTranscription()
+            return
+        }
         if transcription.transcriptionStatus == TranscriptionStatus.completed.rawValue {
             transcription.text = outputVocabulary.finalizeCompanySpelling(transcription.text)
             if responseError == nil, let enhanced = transcription.enhancedText {
