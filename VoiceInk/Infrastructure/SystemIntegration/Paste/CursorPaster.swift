@@ -39,15 +39,19 @@ class CursorPaster {
 
     @MainActor
     @discardableResult
-    static func startPasteAtCursor(_ text: String, sendKey: FinishAndSendKey = .none) -> Task<PasteOutcome, Never> {
+    static func startPasteAtCursor(_ text: String, sendKey: FinishAndSendKey = .none,
+                                   vocabulary: RecordingVocabulary? = nil) -> Task<PasteOutcome, Never> {
         let requestedAt = ProcessInfo.processInfo.systemUptime
         pasteRequestCount += 1
         let requestNumber = pasteRequestCount
+        let cancellation = OSAllocatedUnfairLock(initialState: false)
         let previousPasteTask = pasteQueueTask
         let sessionTask = Task { @MainActor in
             await previousPasteTask?.value
             return await performPasteSession(
-                text, sendKey: sendKey, requestedAt: requestedAt, requestNumber: requestNumber)
+                text, sendKey: sendKey, requestedAt: requestedAt, requestNumber: requestNumber,
+                vocabulary: vocabulary, isSessionCancelled: { cancellation.withLock { $0 } }
+            )
         }
 
         pasteQueueTask = Task { @MainActor in
@@ -56,14 +60,20 @@ class CursorPaster {
         }
 
         return Task { @MainActor in
-            let session = await sessionTask.value
-            return session.outcome
+            await withTaskCancellationHandler {
+                let session = await sessionTask.value
+                return session.outcome
+            } onCancel: {
+                cancellation.withLock { $0 = true }
+                sessionTask.cancel()
+            }
         }
     }
 
     @MainActor
     private static func performPasteSession(
-        _ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval, requestNumber: Int
+        _ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval, requestNumber: Int,
+        vocabulary: RecordingVocabulary?, isSessionCancelled: @escaping @Sendable () -> Bool
     ) async -> (
         outcome: PasteOutcome, clipboardRestoreTask: Task<Void, Never>?
     ) {
@@ -97,66 +107,85 @@ class CursorPaster {
                 }
             }
         }
-        if method == .remoteTyping, let prepared = RemoteTextTyper.textForTyping(textToDeliver) {
-            // Auto Learn should observe what was actually typed, while history
-            // keeps the original transcript unchanged.
-            textToDeliver = prepared
+        if method == .remoteTyping && !smartPunctuation { await wait(prePasteDelay) }
+        guard !Task.isCancelled else { return (PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil), nil) }
+        let safeText = textToDeliver
+        let correctedText = vocabulary?.finalizeCompanySpelling(safeText) ?? safeText
+        func prepared(_ value: String) -> String {
+            method == .remoteTyping ? RemoteTextTyper.textForTyping(value) ?? value : value
         }
+        let fallback = prepared(safeText)
+        let scoped = prepared(correctedText)
+        func allowed(_ value: String) -> Bool {
+            !Task.isCancelled && (value == fallback || vocabulary?.permitsCompanyCorrection == true)
+        }
+        textToDeliver = allowed(scoped) ? scoped : fallback
         let shouldRestoreClipboard = pasteboard != nil
             && UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste")
-        let savedContents: ClipboardSnapshot
-        let clipboardOwnership: ClipboardPasteOwnership?
-        let readWatcher: PasteReadWatcher?
+        let savedContents = shouldRestoreClipboard ? pasteboard.map(snapshotClipboard(from:)) ?? [] : []
+        var readWatcher: PasteReadWatcher?
+        func stage(_ value: String, on pasteboard: NSPasteboard) -> ClipboardPasteOwnership? {
+            guard !Task.isCancelled else { return nil }
+            let watcher = PasteReadWatcher(text: value, fallback: fallback) {
+                !isSessionCancelled() && vocabulary?.permitsCompanyCorrection == true
+            }
+            guard watcher.write(to: pasteboard, transient: shouldRestoreClipboard, sessionID: sessionID),
+                let changeCount = watcher.writtenChangeCount
+            else { return nil }
+            readWatcher = watcher
+            return .init(text: value, sessionID: sessionID, changeCount: changeCount)
+        }
+        var clipboardOwnership: ClipboardPasteOwnership?
         if let pasteboard {
-            savedContents = shouldRestoreClipboard ? snapshotClipboard(from: pasteboard) : []
-
-            let watcher = PasteReadWatcher(text: textToDeliver)
-            guard
-                watcher.write(
-                    to: pasteboard,
-                    transient: shouldRestoreClipboard,
-                    sessionID: sessionID
-                ),
-                let writtenChangeCount = watcher.writtenChangeCount
-            else {
-                logger.error("Failed to prepare clipboard for paste id=\(sessionID, privacy: .public)")
+            clipboardOwnership = stage(textToDeliver, on: pasteboard)
+            guard clipboardOwnership != nil else {
                 return (PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil), nil)
             }
-            readWatcher = watcher
-
-            clipboardOwnership = ClipboardPasteOwnership(
-                text: textToDeliver, sessionID: sessionID, changeCount: writtenChangeCount
-            )
-        } else {
-            savedContents = []
-            clipboardOwnership = nil
-            readWatcher = nil
-            if method == .remoteTyping && !smartPunctuation { await wait(prePasteDelay) }
         }
-
         var application: NSRunningApplication?
         let focusDiagnostics = PasteFocusDiagnostics(sessionID: sessionID)
+        func dispatch(_ value: String, ownership: ClipboardPasteOwnership?) async -> PasteResult {
+            guard allowed(value) else { return .commandNotPosted }
+            application = NSWorkspace.shared.frontmostApplication
+            focusDiagnostics.captureAroundPaste(processID: application?.processIdentifier,
+                appIdentifier: application?.bundleIdentifier ?? "unknown")
+            readWatcher?.commandWillPost()
+            return await deliverText(value, method: method, sendKey: sendKey, sessionID: sessionID,
+                                     clipboardOwnership: ownership, canPost: { allowed(value) })
+        }
         var pasteResult = await ClipboardPasteCoordinator.deliver(
             ownership: clipboardOwnership,
             current: {
                 guard let pasteboard else { return .init(text: nil, sessionID: nil, changeCount: -1) }
                 return clipboardSnapshot(from: pasteboard, ownership: clipboardOwnership)
             },
-            // Smart punctuation already settled focus before reading the field.
             waitBeforePaste: { if !smartPunctuation { await wait(prePasteDelay) } },
-            dispatch: {
-                application = NSWorkspace.shared.frontmostApplication
-                focusDiagnostics.captureAroundPaste(
-                    processID: application?.processIdentifier,
-                    appIdentifier: application?.bundleIdentifier ?? "unknown"
-                )
-                readWatcher?.commandWillPost()
-                return await deliverText(
-                    textToDeliver, method: method, sendKey: sendKey, sessionID: sessionID,
-                    clipboardOwnership: clipboardOwnership
-                )
-            }
+            dispatch: { await dispatch(textToDeliver, ownership: clipboardOwnership) }
         )
+        // If expiry/sign-out won the wait, replace only the clipboard generation we still own.
+        // Retry the safe text only before any paste or typing was posted.
+        if textToDeliver != fallback && !allowed(textToDeliver) {
+            var canRetry = !Task.isCancelled && pasteResult == .commandNotPosted
+            if let pasteboard, let staged = clipboardOwnership {
+                if staged.owns(clipboardSnapshot(from: pasteboard, ownership: staged)) {
+                    if canRetry {
+                        clipboardOwnership = stage(fallback, on: pasteboard)
+                        canRetry = clipboardOwnership != nil
+                    } else if Task.isCancelled {
+                        // Cancellation cannot leave a private staging value on a still-owned clipboard.
+                        pasteboard.clearContents()
+                        if !savedContents.isEmpty { pasteboard.writeObjects(pasteboardItems(from: savedContents)) }
+                        clipboardOwnership = nil
+                    }
+                } else {
+                    canRetry = false
+                }
+            }
+            if canRetry {
+                textToDeliver = fallback
+                pasteResult = await dispatch(fallback, ownership: clipboardOwnership)
+            }
+        }
         if pasteResult == .clipboardChanged {
             NotificationManager.shared.showNotification(
                 title: String(localized: "Clipboard changed during paste. Check the text field. Your dictation is saved in History."),
@@ -182,9 +211,18 @@ class CursorPaster {
         logger.notice(
             "Paste id=\(sessionID, privacy: .public) app=\(appIdentifier, privacy: .public) method=\(method.rawValue, privacy: .public) commandPosted=\(pasteResult.didPostPasteCommand, privacy: .public) pasteRead=\(pasteRead, privacy: .public) verdictMs=\(verdictMs, privacy: .public) queueMs=\(queueWaitMs, privacy: .public) elapsedMs=\(elapsedMilliseconds(since: startedAt), privacy: .public)"
         )
+        if Task.isCancelled {
+            if let pasteboard, let clipboardOwnership,
+                clipboardOwnership.owns(clipboardSnapshot(from: pasteboard, ownership: clipboardOwnership))
+            {
+                pasteboard.clearContents()
+                if !savedContents.isEmpty { pasteboard.writeObjects(pasteboardItems(from: savedContents)) }
+            }
+            return (PasteOutcome(result: pasteResult, autoLearnGeneration: nil), nil)
+        }
         let keptOnClipboard = readWatcher != nil && pasteResult != .clipboardChanged && !pasteResult.didPostPasteCommand
         let autoLearnGeneration: UInt64?
-        if AutoLearnSettings.isEnabled {
+        if AutoLearnSettings.isEnabled && textToDeliver == fallback && !Task.isCancelled {
             autoLearnGeneration = await AutoLearnService.shared.pasteDidFinish(
                 text: textToDeliver,
                 processID: application?.processIdentifier,
@@ -198,7 +236,7 @@ class CursorPaster {
             clipboardOwnership.owns(clipboardSnapshot(from: pasteboard, ownership: clipboardOwnership))
         {
             clipboardRestoreTask = keepTextOnClipboard(
-                textToDeliver,
+                fallback,
                 watcher: readWatcher,
                 savedContents: savedContents,
                 shouldRestoreClipboard: shouldRestoreClipboard,
@@ -215,6 +253,13 @@ class CursorPaster {
                 on: pasteboard
             )
         } else {
+            // The pasteboard caches a fulfilled promise. A retained clipboard entry
+            // must remain usable after the recording's company authorization expires.
+            if textToDeliver != fallback, let pasteboard, let clipboardOwnership,
+                clipboardOwnership.owns(clipboardSnapshot(from: pasteboard, ownership: clipboardOwnership))
+            {
+                _ = ClipboardManager.copyToClipboard(fallback)
+            }
             clipboardRestoreTask = nil
         }
 
@@ -238,21 +283,22 @@ class CursorPaster {
     @MainActor
     private static func deliverText(
         _ text: String, method: PasteMethod, sendKey: FinishAndSendKey, sessionID: String,
-        clipboardOwnership: ClipboardPasteOwnership?
+        clipboardOwnership: ClipboardPasteOwnership?, canPost: () -> Bool
     ) async -> PasteResult {
+        guard canPost() else { return .commandNotPosted }
         switch method {
         case .appleScript:
             guard let clipboardOwnership else { return .commandNotPosted }
             return ClipboardPasteCoordinator.postAppleScript(
                 ownership: clipboardOwnership,
                 current: { clipboardSnapshot(from: NSPasteboard.general, ownership: clipboardOwnership) },
-                post: { pasteUsingAppleScript(sessionID: sessionID) }
+                post: { canPost() && pasteUsingAppleScript(sessionID: sessionID) }
             )
         case .standard:
             guard let clipboardOwnership else { return .commandNotPosted }
-            return await pasteFromClipboard(sessionID: sessionID, ownership: clipboardOwnership)
+            return await pasteFromClipboard(sessionID: sessionID, ownership: clipboardOwnership, canPost: canPost)
         case .remoteTyping:
-            switch await RemoteTextTyper.type(text, sendKey: sendKey) {
+            switch await RemoteTextTyper.type(text, sendKey: sendKey, canPost: canPost) {
             case .posted:
                 return .commandPosted
             case .notPosted:
@@ -279,7 +325,7 @@ class CursorPaster {
         case .directTyping:
             // Never retry partial typing: a retry could duplicate text.
             let result: PasteResult
-            switch await DirectTextTyper.type(text) {
+            switch await DirectTextTyper.type(text, canPost: canPost) {
             case .posted: result = .commandPosted
             case .notPosted: result = .commandNotPosted
             case .partiallyPosted: result = .commandPartiallyPosted
@@ -382,6 +428,8 @@ class CursorPaster {
                             requestNumber: requestNumber,
                             on: pasteboard
                         ).value
+                    } else if ownership.text != text {
+                        _ = ClipboardManager.copyToClipboard(text)
                     }
                     return
                 }
@@ -451,7 +499,7 @@ class CursorPaster {
     // Posts Cmd+V via CGEvent without modifying the active input source.
     @MainActor
     private static func pasteFromClipboard(
-        sessionID: String, ownership: ClipboardPasteOwnership
+        sessionID: String, ownership: ClipboardPasteOwnership, canPost: () -> Bool
     ) async -> PasteResult {
         guard AXIsProcessTrusted() else {
             logger.error("Accessibility permission is required to paste with simulated key events id=\(sessionID, privacy: .public)")
@@ -478,6 +526,7 @@ class CursorPaster {
             ownership: ownership,
             current: { clipboardSnapshot(from: NSPasteboard.general, ownership: ownership) },
             waitBetweenEvents: { await wait(pasteShortcutEventDelay) },
+            canPost: canPost,
             post: { event in
                 switch event {
                 case .commandDown: DictatePasteKeyEvent.post(cmdDown)

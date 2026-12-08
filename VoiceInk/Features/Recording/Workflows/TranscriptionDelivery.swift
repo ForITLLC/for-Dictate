@@ -129,20 +129,9 @@ final class TranscriptionDelivery {
             let stdoutBytes = result.stdout.utf8.count
             let stderrBytes = result.stderr.utf8.count
 
-            if !result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                logger.notice(
-                    "Custom command stdout bytes=\(stdoutBytes, privacy: .public): \(result.stdout, privacy: .public)")
-            }
-
-            if !result.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                logger.notice(
-                    "Custom command succeeded with stderr duration=\(Self.formattedDuration(duration), privacy: .public)s stdoutBytes=\(stdoutBytes, privacy: .public) stderrBytes=\(stderrBytes, privacy: .public): \(result.stderr, privacy: .public)"
-                )
-            } else {
-                logger.notice(
-                    "Custom command succeeded duration=\(Self.formattedDuration(duration), privacy: .public)s stdoutBytes=\(stdoutBytes, privacy: .public) stderrBytes=\(stderrBytes, privacy: .public)"
-                )
-            }
+            logger.notice(
+                "Custom command succeeded duration=\(Self.formattedDuration(duration), privacy: .public)s stdoutBytes=\(stdoutBytes, privacy: .public) stderrBytes=\(stderrBytes, privacy: .public)"
+            )
 
             if finishAndSendKey.isEnabled {
                 // Let the target app finish pasting before sending.
@@ -155,13 +144,13 @@ final class TranscriptionDelivery {
     }
 
     private func notifyCustomCommandFailure(_ error: Error, duration: TimeInterval? = nil) {
-        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let code = (error as NSError).code
         if let duration {
             logger.error(
-                "Custom command failed duration=\(Self.formattedDuration(duration), privacy: .public)s: \(message, privacy: .public)"
+                "Custom command failed duration=\(Self.formattedDuration(duration), privacy: .public)s code=\(code, privacy: .public)"
             )
         } else {
-            logger.error("Custom command failed: \(message, privacy: .public)")
+            logger.error("Custom command failed code=\(code, privacy: .public)")
         }
     }
 
@@ -174,21 +163,21 @@ final class TranscriptionDelivery {
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-
-        let textToPaste = vocabulary.finalizeCompanySpelling(text)
+        guard !Task.isCancelled, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
         let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
-        let pastedText = textToPaste + (appendSpace ? " " : "")
-
-        // Read once, right before pasting: the app in front is the one receiving the text.
+        let pastedText = text + (appendSpace ? " " : "")
         let targetApp = Self.frontmostTargetApp()
-        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey)
+        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey, vocabulary: vocabulary)
 
         Task { @MainActor in
             let pasteOutcome = await pasteTask.value
 
             if sendKey.isEnabled && pasteOutcome.result.didPostPasteCommand {
+                guard !pasteTask.isCancelled else { return }
                 try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled, !pasteTask.isCancelled else { return }
                 if let generation = pasteOutcome.autoLearnGeneration {
                     await AutoLearnService.shared.cancelForAutoSend(generation: generation)
                 }

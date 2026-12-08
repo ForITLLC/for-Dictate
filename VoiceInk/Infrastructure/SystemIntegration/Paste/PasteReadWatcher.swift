@@ -25,14 +25,22 @@ final class PasteReadWatcher: NSObject, NSPasteboardItemDataProvider, @unchecked
     private static let pollInterval: UInt64 = 20_000_000
 
     private let text: String
+    private let fallback: String
+    private let permitsScopedRead: @Sendable () -> Bool
     private let lock = NSLock()
     private var commandStarted = false
     private var readBeforeCommand = false
     private var readAfterCommand = false
     private(set) var writtenChangeCount: Int?
 
-    init(text: String) {
+    convenience init(text: String) {
+        self.init(text: text, fallback: text, permitsScopedRead: { true })
+    }
+
+    init(text: String, fallback: String, permitsScopedRead: @escaping @Sendable () -> Bool) {
         self.text = text
+        self.fallback = fallback
+        self.permitsScopedRead = permitsScopedRead
     }
 
     /// Also true for a read that arrives after the verdict.
@@ -74,6 +82,7 @@ final class PasteReadWatcher: NSObject, NSPasteboardItemDataProvider, @unchecked
         var nextProbe = start
 
         while true {
+            if Task.isCancelled { return .unknown }
             if let verdict = readVerdict() { return verdict }
             let elapsed = Self.now() - start
             if elapsed >= Self.maximumWait {
@@ -89,7 +98,8 @@ final class PasteReadWatcher: NSObject, NSPasteboardItemDataProvider, @unchecked
             if Self.now() >= nextProbe {
                 let probeStart = Self.now()
                 let answered = await Self.appAnswers(processID: processID)
-                if let verdict = readVerdict() { return verdict }
+                if Task.isCancelled { return .unknown }
+            if let verdict = readVerdict() { return verdict }
                 if answered {
                     answeringSince = answeringSince ?? probeStart
                 } else {
@@ -142,13 +152,17 @@ final class PasteReadWatcher: NSObject, NSPasteboardItemDataProvider, @unchecked
         item: NSPasteboardItem,
         provideDataForType type: NSPasteboard.PasteboardType
     ) {
-        lock.withLock {
+        let afterCommand = lock.withLock {
             if commandStarted {
                 readAfterCommand = true
             } else {
                 readBeforeCommand = true
             }
+            return commandStarted
         }
-        item.setString(text, forType: type)
+        // AppKit caches the first read. Clipboard observers can request data before
+        // the paste command, and the intended app can request it after sign-out.
+        let value = text == fallback || (afterCommand && permitsScopedRead()) ? text : fallback
+        item.setString(value, forType: type)
     }
 }

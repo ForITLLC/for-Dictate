@@ -1,14 +1,53 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import VoiceInk
 
 /// Uses the production coordinator with synthetic clipboard/event/delay effects only.
-/// No NSPasteboard, Accessibility, keyboard events, app singleton or user data is opened.
+/// Promised-data tests use in-memory items. The system clipboard and event stream stay untouched.
 final class ClipboardPasteSessionTests: XCTestCase {
     private let ownership = ClipboardPasteOwnership(text: "new dictation", sessionID: "session-A", changeCount: 10)
 
+    func testRevocationBetweenCommandAndPromisedReadReturnsOrdinaryText() {
+        let lease = CompanyVocabularyLease()
+        let watcher = PasteReadWatcher(text: "Scoped", fallback: "ordinary") { lease.isValid }
+        watcher.commandWillPost()
+        lease.invalidate()
+
+        let item = NSPasteboardItem()
+        watcher.pasteboard(nil, item: item, provideDataForType: .string)
+        XCTAssertEqual(item.string(forType: .string), "ordinary")
+        XCTAssertTrue(watcher.wasReadAfterCommand)
+    }
+
+    func testScopedPromiseRequiresBothCommandAndLiveAuthorization() {
+        let watcher = PasteReadWatcher(text: "Scoped", fallback: "ordinary") { true }
+        let earlyRead = NSPasteboardItem()
+        watcher.pasteboard(nil, item: earlyRead, provideDataForType: .string)
+        XCTAssertEqual(earlyRead.string(forType: .string), "ordinary")
+        XCTAssertFalse(watcher.wasReadAfterCommand)
+
+        let intendedRead = NSPasteboardItem()
+        watcher.commandWillPost()
+        watcher.pasteboard(nil, item: intendedRead, provideDataForType: .string)
+        XCTAssertEqual(intendedRead.string(forType: .string), "Scoped")
+        XCTAssertTrue(watcher.wasReadAfterCommand)
+    }
+
     private var original: ClipboardPasteOwnership.Snapshot {
         .init(text: ownership.text, sessionID: ownership.sessionID, changeCount: ownership.changeCount)
+    }
+
+    @MainActor
+    func testRevocationDuringKeyDelayReleasesCommandWithoutPostingPaste() async {
+        var eligible = true
+        var events: [ClipboardPasteKeyEvent] = []
+        let result = await ClipboardPasteCoordinator.postShortcut(
+            ownership: ownership, current: { self.original }, waitBetweenEvents: { eligible = false },
+            canPost: { eligible }, post: { events.append($0) }
+        )
+        XCTAssertEqual(result, .commandNotPosted)
+        XCTAssertEqual(events, [.commandDown, .commandUp])
     }
 
     @MainActor

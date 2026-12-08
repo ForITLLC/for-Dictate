@@ -96,6 +96,8 @@ struct RecordingVocabulary: Sendable {
         return output
     }
 
+    var permitsCompanyCorrection: Bool { savedSnapshot.permitsCompanyCorrection(at: now()) }
+
     /// Read the captured lease at delivery, after asynchronous correction and optional cleanup.
     func finalizeCompanySpelling(_ text: String) -> String {
         let rules = savedSnapshot.companyRules(at: now())

@@ -173,8 +173,13 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
         return wordsWithoutCompany ?? []
     }
 
+    func permitsCompanyCorrection(at date: Date) -> Bool {
+        guard let companyValidUntil else { return false }
+        return date < companyValidUntil && companyLease?.isValid == true
+    }
+
     func companyRules(at date: Date) -> CompanySpellingRules {
-        guard let companyValidUntil, date < companyValidUntil, companyLease?.isValid == true else { return .init() }
+        guard permitsCompanyCorrection(at: date) else { return .init() }
         return resolvedCompanyRules
     }
 
@@ -227,6 +232,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
         let id: String
         let spelling: String
         let aliases: [String]
+        let isPerson: Bool
     }
 
     let terms: [Term]
@@ -244,7 +250,8 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
             guard let spelling = try? SharedVocabularyResolver.validatedTerm(term.canonicalSpelling) else {
                 return nil
             }
-            return Term(id: term.id, spelling: spelling, aliases: term.spokenForms.compactMap { try? SharedVocabularyResolver.validatedTerm($0) })
+            let aliases = term.spokenForms.compactMap { try? SharedVocabularyResolver.validatedTerm($0) }
+            return Term(id: term.id, spelling: spelling, aliases: aliases, isPerson: term.kind == .person)
         }
         self.validUntil = validUntil
         activeTermCount = active.count
@@ -381,6 +388,13 @@ enum SharedVocabularyResolver {
             let target = preferences.overrides[source] ?? term.spelling
             guard !suppressed.contains(source), personal[source] == nil,
                   companyCandidateKeys.contains(key(target)), includedKeys.contains(key(target)) else { continue }
+            // Ordinary titles (including product names) leave ordinary sentences unchanged.
+            let fullPersonName = term.isPerson && term.spelling.split(separator: " ").count >= 2
+            guard fullPersonName || CompanySpellingRules.hasDistinctiveSpelling(term.spelling) else {
+                rules.protect(term.spelling)
+                for form in term.aliases { rules.protect(form) }
+                continue
+            }
             rules.registerCanonical(term.spelling, spelling: target)
             for alias in term.aliases { rules.register(form: alias, spelling: target) }
         }

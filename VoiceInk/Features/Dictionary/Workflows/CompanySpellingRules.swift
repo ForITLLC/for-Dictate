@@ -7,14 +7,28 @@ struct CompanySpellingRules: Equatable, Sendable {
     private var longest = 0
 
     mutating func protect(_ value: String) {
-        let tokens = Self.tokens(value)
+        let tokens = Self.tokens(value.trimmingCharacters(in: Self.punctuation))
         guard !tokens.isEmpty else { return }
         protectedForms.insert(tokens.joined(separator: " "))
         longest = max(longest, tokens.count)
     }
 
+    static func hasDistinctiveSpelling(_ value: String) -> Bool {
+        let letters = Array(value)
+        return letters.contains(where: { $0.isNumber }) ||
+            zip(letters, letters.dropFirst()).contains(where: { $0.0.isLowercase && $0.1.isUppercase }) ||
+            (letters.count >= 2 && letters.allSatisfy { $0.isUppercase })
+    }
+
     mutating func registerCanonical(_ source: String, spelling: String) {
         register(form: source, spelling: spelling)
+        let letters = Array(source)
+        var parts = ""
+        for (index, character) in letters.enumerated() {
+            if index > 0, letters[index - 1].isLowercase, character.isUppercase { parts += " " }
+            parts.append(character)
+        }
+        if parts != source { register(form: parts, spelling: spelling) }
         if (2...8).contains(source.count), source.allSatisfy({ $0.isUppercase }) {
             register(form: source.map(String.init).joined(separator: " "), spelling: spelling)
         }
@@ -130,7 +144,9 @@ struct CompanySpellingRules: Equatable, Sendable {
                         ? tokens[index - 1].word : ""
                     let after = last + 1 < tokens.count && areAdjacent(token, tokens[last + 1], source: source)
                         ? tokens[last + 1].word : ""
-                    let replace = literal == spelling || Self.supportsChange(range, words: words, source: source,
+                    let distinctiveCase = !literal.contains(where: { $0.isWhitespace })
+                        && literal.lowercased() == spelling.lowercased() && Self.hasDistinctiveSpelling(spelling)
+                    let replace = literal == spelling || distinctiveCase || Self.supportsChange(range, words: words, source: source,
                                                                              context: before, following: after)
                     match = (last + 1, range, replace ? spelling : nil)
                 }
