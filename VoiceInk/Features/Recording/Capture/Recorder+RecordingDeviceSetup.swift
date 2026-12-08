@@ -124,10 +124,16 @@ extension Recorder {
         guard deviceManager.finish(request, activeDeviceID: outcome.activeDeviceID) else { return }
         if let error = outcome.error {
             logger.error("Failed to switch recording devices: \(error, privacy: .public)")
-            NotificationManager.shared.showNotification(
-                title: String(localized: "ForIT Dictate could not switch to another microphone."),
-                type: .error, duration: 7.0
-            )
+            if CoreAudioRecorderError.isAudioSystemNotRunning(error) {
+                // Same Restart Audio action as when a recording fails to start.
+                showFailureNotification(.audioSystemNotRunning())
+            } else {
+                NotificationManager.shared.showNotification(
+                    title: String(localized: "ForIT Dictate could not switch to another microphone."),
+                    type: .error,
+                    duration: 7.0
+                )
+            }
             return
         }
         recordingInputName = deviceManager.availableDevices.first { $0.id == outcome.activeDeviceID }?.name
@@ -143,9 +149,12 @@ extension Recorder {
     }
 
     private func showNoFallbackNotification(reason: RecordingDeviceChangeReason) {
-        let presentation = AudioInputFailurePresentation.noUsableMicrophone(
-            internalMicrophoneBlockedByClosedLid: reason == .closedLid
+        showFailureNotification(
+            .noUsableMicrophone(internalMicrophoneBlockedByClosedLid: reason == .closedLid)
         )
+    }
+
+    private func showFailureNotification(_ presentation: AudioInputFailurePresentation) {
         NotificationManager.shared.showNotification(
             title: presentation.title,
             type: .error,

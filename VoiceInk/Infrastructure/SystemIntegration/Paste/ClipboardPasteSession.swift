@@ -5,6 +5,7 @@ enum ClipboardPasteResult: Equatable, Sendable {
     case commandNotPosted
     case commandPartiallyPosted
     case clipboardChanged
+    case commandNotReceived
 
     var didPostPasteCommand: Bool { self == .commandPosted }
 }
