@@ -96,6 +96,18 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertTrue(RecordingVocabulary(savedTerms: ["A&B <C>"]).enhancementSection.contains("A&amp;B &lt;C&gt;"))
     }
 
+    func testOnlyFinalCorrectionReceivesSignedInWordsEvenBeforeRevocation() async throws {
+        let vocabulary = bound(clock: Clock(beforeExpiry)).addingScreenNames(["Screen Name"])
+        XCTAssertEqual(vocabulary.terms, ["Personal", "Screen Name"])
+        XCTAssertFalse(vocabulary.enhancementSection.contains("Company"))
+        XCTAssertTrue(vocabulary.enhancementSection.contains("Personal"))
+        let result = try await vocabulary.correctTranscription("ordinary user text", using: { text, terms in
+            XCTAssertEqual(terms, ["Personal", "Company", "Screen Name"])
+            return text
+        })
+        XCTAssertEqual(result, "ordinary user text")
+    }
+
     func testSignOutPublicationRevokesCapturedRecordingAndPrompt() throws {
         let cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
@@ -103,12 +115,12 @@ final class RecordingVocabularyTests: XCTestCase {
         service.setCompanySnapshot(try company("Company Only"), validUntil: .distantFuture)
         let captured = RecordingVocabulary(savedSnapshot: cache.snapshot)
         let materialized = captured.enhancementSection
-        XCTAssertTrue(captured.terms.contains("Company Only"))
+        XCTAssertTrue(captured.localCorrectionTerms.contains("Company Only"))
         // CompanyDictionaryClient.signOut publishes this clear before any I/O.
         service.setCompanySnapshot(nil, validUntil: nil)
-        XCTAssertEqual(captured.terms, local)
+        XCTAssertEqual(captured.localCorrectionTerms, local)
         XCTAssertFalse(captured.enhancementSection.contains("Company Only"))
-        XCTAssertTrue(materialized.contains("Company Only"), "Already constructed payloads cannot be erased.")
+        XCTAssertFalse(materialized.contains("Company Only"))
     }
 
     func testIdenticalReplacementRevokesOldRecordingButKeepsNewPublication() throws {
@@ -119,8 +131,8 @@ final class RecordingVocabularyTests: XCTestCase {
         service.setCompanySnapshot(source, validUntil: .distantFuture)
         let old = RecordingVocabulary(savedSnapshot: cache.snapshot)
         service.setCompanySnapshot(source, validUntil: .distantFuture)
-        XCTAssertEqual(old.terms, local)
-        XCTAssertTrue(RecordingVocabulary(savedSnapshot: cache.snapshot).terms.contains("Company Only"))
+        XCTAssertEqual(old.localCorrectionTerms, local)
+        XCTAssertTrue(RecordingVocabulary(savedSnapshot: cache.snapshot).localCorrectionTerms.contains("Company Only"))
     }
 
     func testDifferentReplacementDoesNotMoveOldRecordingToNewAccount() throws {
@@ -131,17 +143,17 @@ final class RecordingVocabularyTests: XCTestCase {
         let old = RecordingVocabulary(savedSnapshot: cache.snapshot)
         service.setCompanySnapshot(try company("Second Company"), validUntil: .distantFuture)
         let fresh = RecordingVocabulary(savedSnapshot: cache.snapshot)
-        XCTAssertEqual(old.terms, local)
-        XCTAssertFalse(fresh.terms.contains("First Company"))
-        XCTAssertTrue(fresh.terms.contains("Second Company"))
+        XCTAssertEqual(old.localCorrectionTerms, local)
+        XCTAssertFalse(fresh.localCorrectionTerms.contains("First Company"))
+        XCTAssertTrue(fresh.localCorrectionTerms.contains("Second Company"))
     }
 
     func testExpiryAtBoundaryUsesLocalFallbackAndEmptyPrompt() {
         let clock = Clock(beforeExpiry)
         let vocabulary = bound(clock: clock)
         let companyOnly = bound(local: [], clock: clock)
-        XCTAssertEqual(vocabulary.terms, ["Personal", "Company"])
-        XCTAssertFalse(companyOnly.enhancementSection.isEmpty)
+        XCTAssertEqual(vocabulary.localCorrectionTerms, ["Personal", "Company"])
+        XCTAssertTrue(companyOnly.enhancementSection.isEmpty)
         clock.set(expiry)
         XCTAssertEqual(vocabulary.terms, ["Personal"])
         XCTAssertTrue(vocabulary.enhancementSection.contains("Personal"))
@@ -163,9 +175,9 @@ final class RecordingVocabularyTests: XCTestCase {
             ["personal", "Screen Name", "screen name"]
         })
         await preparation.waitForPreparation()
-        XCTAssertEqual(preparation.current.terms, ["Personal", "Company", "Screen Name"])
+        XCTAssertEqual(preparation.current.localCorrectionTerms, ["Personal", "Company", "Screen Name"])
         lease.invalidate()
-        XCTAssertEqual(preparation.finish().terms, ["Personal", "Screen Name"])
+        XCTAssertEqual(preparation.finish().localCorrectionTerms, ["Personal", "Screen Name"])
         XCTAssertFalse(preparation.current.enhancementSection.contains("Company"))
     }
 
@@ -181,7 +193,7 @@ final class RecordingVocabularyTests: XCTestCase {
         lease.invalidate()
         await gate.release("ready")
         await preparation.waitForPreparation()
-        XCTAssertEqual(preparation.finish().terms, ["Personal", "Screen Name"])
+        XCTAssertEqual(preparation.finish().localCorrectionTerms, ["Personal", "Screen Name"])
     }
 
     func testRevocationDuringCorrectionDiscardsResultAndRecomputesOriginalOnce() async throws {

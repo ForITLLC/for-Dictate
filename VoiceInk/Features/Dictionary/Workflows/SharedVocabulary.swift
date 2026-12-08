@@ -165,6 +165,12 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
         return companyCoverage(at: Date())
     }
 
+    /// The original personal and local catalog, resolved independently of the signed-in account.
+    var providerWords: [String] {
+        guard companyValidUntil != nil else { return resolvedWords }
+        return wordsWithoutCompany ?? []
+    }
+
     func words(at date: Date) -> [String] {
         guard let companyValidUntil else { return resolvedWords }
         guard companyValidUntil.timeIntervalSinceReferenceDate.isFinite,
@@ -188,13 +194,11 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
         return resolvedCompanyCoverage
     }
 
-    func whisperPrompt(preserving original: String?, at date: Date? = nil) -> String? {
+    func whisperPrompt(preserving original: String?) -> String? {
         let prefix = "Important vocabulary: "
         var selected: [String] = []
         var bytes = prefix.utf8.count
-        let hintWords: [String]
-        if let date { hintWords = words(at: date) } else { hintWords = words }
-        for word in hintWords {
+        for word in providerWords {
             let cost = word.utf8.count + (selected.isEmpty ? 0 : 2)
             guard selected.count < SharedVocabularyLimits.whisperTerms,
                 bytes + cost <= SharedVocabularyLimits.whisperHintBytes

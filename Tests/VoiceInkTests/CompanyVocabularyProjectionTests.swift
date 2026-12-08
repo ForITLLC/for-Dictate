@@ -71,11 +71,11 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
         XCTAssertEqual(snapshot.revision, 6, "Remote ETags must not replace the local catalog revision.")
         let original = "日本語の指示をそのまま残す。"
         let prompt = try XCTUnwrap(snapshot.whisperPrompt(preserving: original))
-        XCTAssertTrue(prompt.hasPrefix(original + "\n\nImportant vocabulary: Personal, Z0001"))
+        XCTAssertTrue(prompt.hasPrefix(original + "\n\nImportant vocabulary: Personal, A0000"))
         let hints = prompt.components(separatedBy: "Important vocabulary: ")[1].components(separatedBy: ", ")
         XCTAssertEqual(hints.count, SharedVocabularyLimits.whisperTerms)
-        XCTAssertEqual(hints.last, "Z0063")
-        XCTAssertFalse(hints.contains(where: { $0.hasPrefix("A") }))
+        XCTAssertEqual(hints.last, "A0062")
+        XCTAssertFalse(hints.contains(where: { $0.hasPrefix("Z") }))
     }
 
     func testExistingChoicesAndPersonalWordsWinSourceAndOutputCollisions() throws {
@@ -145,7 +145,7 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(snapshot.whisperPrompt(preserving: nil)).contains("spoken alias"))
     }
 
-    func testCapturedSnapshotAndPromptRevertAtExpiryWithoutRepublishing() throws {
+    func testCapturedCorrectionExpiresWhileProviderHintsStayAccountIndependent() throws {
         let expiry = Date(timeIntervalSince1970: 200)
         let before = expiry.addingTimeInterval(-1)
         let catalog = try SharedVocabularyCatalog(
@@ -165,10 +165,7 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
         XCTAssertEqual(captured.omittedCount(at: expiry), baseline.omittedCount)
         XCTAssertEqual(captured.words(at: expiry.addingTimeInterval(1)), baseline.words)
         let original = "Keep my prompt."
-        XCTAssertTrue(try XCTUnwrap(captured.whisperPrompt(preserving: original, at: before)).contains("Z0001"))
-        XCTAssertEqual(
-            captured.whisperPrompt(preserving: original, at: expiry), baseline.whisperPrompt(preserving: original)
-        )
+        XCTAssertEqual(captured.whisperPrompt(preserving: original), baseline.whisperPrompt(preserving: original))
         // This captured deadline is already past on any current supported Mac;
         // normal production getters, not just explicit-date test APIs, expire.
         XCTAssertEqual(captured.words, baseline.words)
@@ -190,10 +187,7 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
         XCTAssertEqual(snapshot.companyCoverage.eligibleTermCount, spellings.count)
         XCTAssertEqual(snapshot.companyCoverage.includedTermCount, snapshot.words.count)
         XCTAssertEqual(snapshot.companyCoverage.budgetOmittedTermCount, spellings.count - snapshot.words.count)
-        let hint = try XCTUnwrap(snapshot.whisperPrompt(preserving: nil))
-        XCTAssertLessThanOrEqual(hint.utf8.count, SharedVocabularyLimits.whisperHintBytes)
-        let hints = hint.components(separatedBy: "Important vocabulary: ")[1].components(separatedBy: ", ")
-        XCTAssertTrue(hints.allSatisfy { spellings.contains($0) })
+        XCTAssertNil(snapshot.whisperPrompt(preserving: nil), "Company-only words stay in local correction.")
     }
 
     @MainActor
@@ -222,7 +216,7 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
     }
 
     @MainActor
-    func testClearRevokesCapturedReadsButCannotEraseMaterializedProviderPayload() throws {
+    func testClearRevokesCapturedReadsAndProviderPromptsStayLocal() throws {
         let cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
         let localOnly = cache.snapshot
@@ -239,9 +233,8 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
             localOnly.whisperPrompt(preserving: "Original language prompt")
         )
         XCTAssertEqual(service.companyCoverage, .none)
-        // A string or request body obtained before revocation is an independent
-        // copy. Provider cancellation/account fences still belong to its caller.
-        XCTAssertTrue(existingPayload.contains("Synthetic company secret"))
+        // A prompt assembled while signed in remains safe to retain in local history.
+        XCTAssertFalse(existingPayload.contains("Synthetic company secret"))
     }
 
     @MainActor
