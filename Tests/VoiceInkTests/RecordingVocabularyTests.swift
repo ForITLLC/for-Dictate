@@ -60,13 +60,15 @@ final class RecordingVocabularyTests: XCTestCase {
     private let beforeExpiry = Date(timeIntervalSince1970: 2_000_000_000)
     private let expiry = Date(timeIntervalSince1970: 2_000_000_100)
 
-    private func company(_ spelling: String, aliases: [String] = ["synthetic alias"]) throws -> CompanyDictionarySnapshot {
+    private func company(_ spelling: String, aliases: [String] = ["synthetic alias"],
+                         observed: [String] = []) throws -> CompanyDictionarySnapshot {
         let timestamp = "2026-11-10T00:00:00.000Z"
         let object: [String: Any] = [
             "schemaVersion": 1, "companyId": CompanyDictionarySnapshot.supportCompanyID,
             "version": "\"synthetic-recording\"", "total": 1, "updated_at": timestamp, "canEdit": false,
             "terms": [["term_id": "10000000-0000-0000-0000-000000000001",
-                       "canonical_spelling": spelling, "spoken_forms": aliases, "meaning": "",
+                       "canonical_spelling": spelling, "spoken_forms": aliases, "observed_spoken_forms": observed,
+                       "meaning": "",
                        "kind": "product", "is_active": true, "revision": 1, "updated_at": timestamp]],
         ]
         return try JSONDecoder().decode(
@@ -100,6 +102,7 @@ final class RecordingVocabularyTests: XCTestCase {
     }
 
     func testOrdinaryOccurrencesAndConflictingOrPersonalSpansArePreserved() {
+        assertNamedProductListBoundaries()
         var rules = CompanySpellingRules()
         rules.register(form: "dawn", spelling: "Daytool")
         XCTAssertEqual(rules.correct("we left before dawn"), "we left before dawn")
@@ -133,6 +136,7 @@ final class RecordingVocabularyTests: XCTestCase {
     }
 
     func testSupportProjectionUsesActiveAliasesAndHonorsPersonalSuppression() throws {
+        try assertObservedAliasPrecedence()
         let row = try company("SyntheticCo")
         let catalog = SharedVocabularyCatalog(revision: 1, terms: ["Local"])
         let enabled = SharedVocabularyResolver.resolve(catalog: catalog, preferences: .init(), personalWords: [],
@@ -202,6 +206,43 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(titleWords.finalizeCompanySpelling("Open field ahead"), "Open field ahead")
         XCTAssertEqual(titleWords.finalizeCompanySpelling("named openfield"), "named Open Field")
         XCTAssertEqual(titleWords.finalizeCompanySpelling("named pasture"), "named pasture")
+    }
+
+    private func assertObservedAliasPrecedence() throws {
+        let row = try company("Ledger", aliases: ["Ledjer", "ledge"], observed: ["Ledjer"])
+        let catalog = SharedVocabularyCatalog(revision: 1, terms: [])
+        func vocabulary(personal: [String] = [], preferences: SharedVocabularyPreferences = .init()) -> RecordingVocabulary {
+            RecordingVocabulary(savedSnapshot: SharedVocabularyResolver.resolve(catalog: catalog,
+                preferences: preferences, personalWords: personal, companySnapshot: row, companyValidUntil: .distantFuture))
+        }
+        XCTAssertEqual(vocabulary().finalizeCompanySpelling("Try Ledjer, twice."), "Try Ledger, twice.")
+        for literal in ["try ledjer", "named ledjer", "unLedjer", "Ledjers", "Ledjer@example.org", "on the ledge"] {
+            XCTAssertEqual(vocabulary().finalizeCompanySpelling(literal), literal)
+        }
+        XCTAssertEqual(vocabulary(personal: ["Ledjer"]).finalizeCompanySpelling("Try Ledjer"), "Try Ledjer")
+        XCTAssertEqual(vocabulary(preferences: .init(suppressed: ["Ledger"])).finalizeCompanySpelling("Try Ledjer"),
+                       "Try Ledjer")
+        var rules = CompanySpellingRules()
+        rules.registerOrdinary(canonical: "Ledger", spelling: "Ledger", aliases: ["Ledjer"], observed: ["Ledjer"])
+        rules.register(form: "LEDJER", spelling: "Different")
+        XCTAssertEqual(rules.correct("try Ledjer"), "try Ledjer")
+    }
+
+    private func assertNamedProductListBoundaries() {
+        var rules = CompanySpellingRules()
+        for name in ["Records", "Cards"] {
+            rules.registerOrdinary(canonical: name, spelling: name, aliases: [], isProduct: true)
+        }
+        XCTAssertEqual(rules.correct("applications called records and cards."), "applications called Records and Cards.")
+        XCTAssertEqual(rules.correct("an app named records"), "an app named Records")
+        for literal in ["called records and cards", "applications called, records and cards",
+                        "applications called reports and cards", "look up records and cards"] {
+            XCTAssertEqual(rules.correct(literal), literal)
+        }
+        XCTAssertEqual(rules.correct("apps named records, and cards"), "apps named Records, and cards")
+        XCTAssertEqual(rules.correct("apps named records arrived and cards"), "apps named Records arrived and cards")
+        rules.protect("records")
+        XCTAssertEqual(rules.correct("apps named records and cards"), "apps named records and cards")
     }
 
     func testPlainSavedTermsKeepPriorityDedupAndCorrection() async throws {

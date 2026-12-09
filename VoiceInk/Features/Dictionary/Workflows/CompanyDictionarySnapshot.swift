@@ -44,6 +44,7 @@ struct CompanyDictionarySnapshot: Decodable, Equatable, Sendable {
         let id: String
         let canonicalSpelling: String
         let spokenForms: [String]
+        let observedSpokenForms: [String]
         let meaning: String
         let kind: Kind
         let isActive: Bool
@@ -53,6 +54,7 @@ struct CompanyDictionarySnapshot: Decodable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case meaning, kind, revision
             case id = "term_id", canonicalSpelling = "canonical_spelling"
+            case observedSpokenForms = "observed_spoken_forms"
             case spokenForms = "spoken_forms", isActive = "is_active", updatedAt = "updated_at"
         }
 
@@ -61,6 +63,7 @@ struct CompanyDictionarySnapshot: Decodable, Equatable, Sendable {
             id = try values.decode(String.self, forKey: .id)
             canonicalSpelling = try values.decode(String.self, forKey: .canonicalSpelling)
             spokenForms = try values.decode([String].self, forKey: .spokenForms)
+            let observed = try values.decodeIfPresent([String].self, forKey: .observedSpokenForms) ?? []
             meaning = try values.decode(String.self, forKey: .meaning)
             kind = try values.decode(Kind.self, forKey: .kind)
             isActive = try values.decode(Bool.self, forKey: .isActive)
@@ -72,8 +75,15 @@ struct CompanyDictionarySnapshot: Decodable, Equatable, Sendable {
                   spokenForms.count <= 12,
                   spokenForms.allSatisfy({ CompanyDictionaryValidation.text($0, limit: 100) }),
                   Set(spokenForms.map(CompanyDictionaryValidation.normalized)).count == spokenForms.count,
+                  observed.count <= spokenForms.count,
+                  observed.allSatisfy({ CompanyDictionaryValidation.text($0, limit: 100) }),
                   CompanyDictionaryValidation.timestamp(updatedAt)
             else { throw CompanyDictionaryValidation.invalid(decoder) }
+            // Support compares membership using its normalized keys. Keep the registered
+            // literal as the sole spelling that can match the recognizer's output exactly.
+            let observedKeys = Set(observed.map(CompanyDictionaryValidation.normalized))
+            observedSpokenForms = spokenForms.filter { observedKeys.contains(CompanyDictionaryValidation.normalized($0)) }
+            guard observedSpokenForms.count == observed.count else { throw CompanyDictionaryValidation.invalid(decoder) }
         }
     }
 }

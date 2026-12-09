@@ -114,6 +114,7 @@ final class CompanyDictionarySnapshotTests: XCTestCase {
     }
 
     func testAliasNormalizationAndControlRules() throws {
+        try assertObservedAliasMembership()
         for forms in [["For IT", "Ｆｏｒ\u{00A0}ＩＴ"], ["Alias", "\u{FEFF}alias\u{FEFF}"],
                       [String(repeating: "x", count: 101)], ["  "], (0..<13).map { "Alias \($0)" }] {
             var row = term(); row["spoken_forms"] = forms
@@ -126,6 +127,21 @@ final class CompanyDictionarySnapshotTests: XCTestCase {
             }
         }
         var row = term(); row["canonical_spelling"] = " \u{FEFF} "
+        XCTAssertThrowsError(try decode(snapshot([row])))
+    }
+
+    private func assertObservedAliasMembership() throws {
+        var row = term()
+        XCTAssertEqual(try decode(snapshot([row])).terms[0].observedSpokenForms, [])
+        row["observed_spoken_forms"] = NSNull()
+        XCTAssertEqual(try decode(snapshot([row])).terms[0].observedSpokenForms, [])
+        row["observed_spoken_forms"] = ["for it"]
+        XCTAssertEqual(try decode(snapshot([row])).terms[0].observedSpokenForms, ["For IT"])
+        for invalid in [["for it", "For IT"], ["unpublished"]] {
+            row["observed_spoken_forms"] = invalid
+            XCTAssertThrowsError(try decode(snapshot([row])))
+        }
+        row["observed_spoken_forms"] = true
         XCTAssertThrowsError(try decode(snapshot([row])))
     }
 

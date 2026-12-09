@@ -3,6 +3,8 @@ import Foundation
 /// An in-memory lookup for one authenticated, bounded company publication.
 struct CompanySpellingRules: Equatable, Sendable {
     private var forms: [String: String] = [:]
+    private var contextualForms: Set<String> = []
+    private var productNames: Set<String> = []
     private var protectedForms: Set<String> = []
     private var protectedWholeForms: Set<String> = []
     private var qualifiedAliasSpellings: Set<String> = []
@@ -22,14 +24,15 @@ struct CompanySpellingRules: Equatable, Sendable {
 
     /// Ordinary single words stay literal. A published multiword name or a qualified
     /// alias still needs positive naming evidence in the transcript.
-    mutating func registerOrdinary(canonical: String, spelling: String, aliases: [String]) {
+    mutating func registerOrdinary(canonical: String, spelling: String, aliases: [String],
+                                   observed: Set<String> = [], isProduct: Bool = false) {
         let name = Self.tokens(canonical)
         guard !name.isEmpty else {
             for alias in aliases { protect(alias, includingOverlaps: false) }
             return
         }
-        if name.count > 1 {
-            register(form: canonical, spelling: spelling)
+        if name.count > 1 || isProduct {
+            register(form: canonical, spelling: spelling, allowsContext: name.count > 1, isProductName: isProduct)
         } else {
             protect(canonical, includingOverlaps: false)
         }
@@ -37,8 +40,9 @@ struct CompanySpellingRules: Equatable, Sendable {
             let words = Self.tokens(alias)
             guard words != name else { continue }
             let joinedName = name.count > 1 && words == [name.joined()]
-            if words.count > 1 || joinedName {
-                register(form: alias, spelling: spelling)
+            let allowsContext = words.count > 1 || joinedName
+            if allowsContext || observed.contains(alias) {
+                register(form: alias, spelling: spelling, allowsContext: allowsContext, isObserved: observed.contains(alias))
                 let parts = alias.split(whereSeparator: { $0.isWhitespace })
                 if parts.filter({ $0.first?.isUppercase == true }).count >= 2 {
                     qualifiedAliasSpellings.insert(alias)
@@ -56,12 +60,16 @@ struct CompanySpellingRules: Equatable, Sendable {
             (letters.count >= 2 && letters.allSatisfy { $0.isUppercase })
     }
 
-    mutating func register(form: String, spelling: String) {
+    mutating func register(form: String, spelling: String, allowsContext: Bool = true,
+                           isObserved: Bool = false, isProductName: Bool = false) {
         let tokens = Self.tokens(form)
         guard !tokens.isEmpty else { return }
         let key = tokens.joined(separator: " ")
         if let previous = forms[key], previous != spelling { protectedWholeForms.insert(key) }
         forms[key] = spelling
+        if allowsContext { contextualForms.insert(key) }
+        if isObserved { qualifiedAliasSpellings.insert(form) }
+        if isProductName { productNames.insert(key) }
         longest = max(longest, tokens.count)
     }
 
@@ -136,10 +144,19 @@ struct CompanySpellingRules: Equatable, Sendable {
         var result = ""
         var copied = 0
         var index = 0
+        var namedProductEnd: Int?
         while index < tokens.count {
             guard !tokens[index].word.isEmpty, !interiorBoundaries.contains(index) else { index += 1; continue }
+            // A directly introduced product list may continue through an adjacent "and".
+            // Punctuation, an unrelated word or a protected member breaks the chain.
+            let before = index > 0 && areAdjacent(tokens[index - 1], tokens[index], source: source)
+                ? tokens[index - 1].word : ""
+            let joinedBefore = index >= 2 && areAdjacent(tokens[index - 2], tokens[index - 1], source: source)
+            let startsProductList = joinedBefore && (before == "named" || before == "called") &&
+                ["app", "apps", "application", "applications"].contains(tokens[index - 2].word)
+            let inProductList = startsProductList || (joinedBefore && before == "and" && namedProductEnd == index - 1)
             var words: [String] = []
-            var match: (end: Int, range: NSRange, value: String?)?
+            var match: (end: Int, range: NSRange, value: String?, namedProduct: Bool)?
             for last in index..<min(tokens.count, index + longest) {
                 let token = tokens[last]
                 guard !token.word.isEmpty, !reserved.contains(last) else { break }
@@ -151,19 +168,20 @@ struct CompanySpellingRules: Equatable, Sendable {
                 let literal = source.substring(with: range)
                 // A user spelling, an ambiguity, or an ordinary unanchored occurrence remains literal.
                 if protectedWholeForms.contains(key) {
-                    match = (last + 1, range, nil)
+                    match = (last + 1, range, nil, false)
                 } else if let spelling = forms[key] {
-                    let before = index > 0 && areAdjacent(tokens[index - 1], tokens[index], source: source)
-                        ? tokens[index - 1].word : ""
                     let distinctiveCase = !literal.contains(where: { $0.isWhitespace })
                         && literal.lowercased() == spelling.lowercased() && Self.hasDistinctiveSpelling(spelling)
                         && !spelling.allSatisfy(\.isUppercase)
                     let ambiguousAcronym = spelling.allSatisfy(\.isUppercase)
                         && literal.lowercased() == spelling.lowercased()
-                    let replace = literal == spelling || distinctiveCase || (!ambiguousAcronym &&
-                        (qualifiedAliasSpellings.contains(literal) ||
+                    let namedProduct = inProductList && productNames.contains(key)
+                    let contextual = contextualForms.contains(key) &&
+                        (distinctiveCase || (!ambiguousAcronym &&
                          Self.supportsChange(range, words: words, source: source, context: before)))
-                    match = (last + 1, range, replace ? spelling : nil)
+                    let replace = namedProduct || literal == spelling || contextual ||
+                        (!ambiguousAcronym && qualifiedAliasSpellings.contains(literal))
+                    match = (last + 1, range, replace ? spelling : nil, namedProduct)
                 }
             }
             guard let match else { index += 1; continue }
@@ -172,6 +190,7 @@ struct CompanySpellingRules: Equatable, Sendable {
             let literal = source.substring(with: match.range)
             result += match.value ?? literal
             copied = NSMaxRange(match.range)
+            namedProductEnd = match.namedProduct ? match.end : nil
             index = match.end
         }
         if copied == 0 { return input }

@@ -232,7 +232,8 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
         let id: String
         let spelling: String
         let aliases: [String]
-        let isPerson: Bool
+        let observedAliases: Set<String>
+        let kind: CompanyDictionarySnapshot.Term.Kind
     }
 
     let terms: [Term]
@@ -251,7 +252,8 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
                 return nil
             }
             let aliases = term.spokenForms.compactMap { try? SharedVocabularyResolver.validatedTerm($0) }
-            return Term(id: term.id, spelling: spelling, aliases: aliases, isPerson: term.kind == .person)
+            let observed = term.observedSpokenForms.compactMap { try? SharedVocabularyResolver.validatedTerm($0) }
+            return Term(id: term.id, spelling: spelling, aliases: aliases, observedAliases: Set(observed), kind: term.kind)
         }
         self.validUntil = validUntil
         activeTermCount = active.count
@@ -389,13 +391,16 @@ enum SharedVocabularyResolver {
             guard !suppressed.contains(source), personal[source] == nil,
                   companyCandidateKeys.contains(key(target)), includedKeys.contains(key(target)) else { continue }
             // Ordinary titles (including product names) leave ordinary sentences unchanged.
-            let fullPersonName = term.isPerson && term.spelling.split(separator: " ").count >= 2
+            let fullPersonName = term.kind == .person && term.spelling.split(separator: " ").count >= 2
             guard fullPersonName || CompanySpellingRules.hasDistinctiveSpelling(term.spelling) else {
-                rules.registerOrdinary(canonical: term.spelling, spelling: target, aliases: term.aliases)
+                rules.registerOrdinary(canonical: term.spelling, spelling: target, aliases: term.aliases,
+                                       observed: term.observedAliases, isProduct: term.kind == .product)
                 continue
             }
-            rules.register(form: term.spelling, spelling: target)
-            for alias in term.aliases { rules.register(form: alias, spelling: target) }
+            rules.register(form: term.spelling, spelling: target, isProductName: term.kind == .product)
+            for alias in term.aliases {
+                rules.register(form: alias, spelling: target, isObserved: term.observedAliases.contains(alias))
+            }
         }
         return withCompany(resolved, baseline: baseline, company: company, coverage: coverage, rules: rules)
     }
