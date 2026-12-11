@@ -7,10 +7,13 @@ struct LocalDiagnosticsSettingsRows: View {
         Toggle("Keep diagnostic events on this Mac", isOn: Binding(
             get: { diagnostics.enabled }, set: { diagnostics.setEnabled($0) }
         ))
-        .disabled(diagnostics.managed != nil || diagnostics.failure == .unavailable)
+        .disabled(diagnostics.managed == false || (diagnostics.managed == true && !diagnostics.enabled) || diagnostics.failure == .unavailable)
         .onAppear { diagnostics.refreshEvidence() }
 
-        if diagnostics.managed != nil {
+        if diagnostics.managed == true {
+            Text(diagnostics.enabled ? "Your organization started this observation. Turn it off to stop and erase diagnostic events." : "This managed observation is off.")
+                .font(.caption)
+        } else if diagnostics.managed == false {
             Text("Managed by your organization")
                 .font(.caption)
         }
@@ -18,7 +21,7 @@ struct LocalDiagnosticsSettingsRows: View {
         if let failure = diagnostics.failure {
             LabeledContent {
                 HStack {
-                    if failure == .resume && diagnostics.managed == nil {
+                    if failure == .resume && diagnostics.managed != false {
                         Button("Turn off and erase") { diagnostics.setEnabled(false) }
                     }
                     Button("Retry") { diagnostics.retry() }

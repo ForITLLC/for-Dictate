@@ -28,8 +28,14 @@ struct DictateDiagnosticsConsent: Sendable {
                                       kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
     }
 
+    // A user stop fences capture for the rest of this profile, including across restarts.
+    static let stoppedByUser: TimeInterval = -1
+
     func read() throws -> Bool {
-        if let managed = try managedValue(domain) { return managed }
+        if let managed = try managedValue(domain) {
+            guard managed else { return false }
+            return try managedStart() != Self.stoppedByUser
+        }
         guard let value = try localValue(key) else { return false }
         return CFGetTypeID(value) == CFBooleanGetTypeID() && (value as? Bool == true)
     }
@@ -39,7 +45,7 @@ struct DictateDiagnosticsConsent: Sendable {
     func managedStart() throws -> TimeInterval? {
         guard let value = try localValue("ManagedObservationStart") else { return nil }
         guard CFGetTypeID(value) == CFNumberGetTypeID(), let number = value as? NSNumber,
-              number.doubleValue.isFinite, number.doubleValue >= 0 else { throw CocoaError(.fileReadCorruptFile) }
+              number.doubleValue.isFinite, (number.doubleValue >= 0 || number.doubleValue == Self.stoppedByUser) else { throw CocoaError(.fileReadCorruptFile) }
         return number.doubleValue
     }
 
@@ -108,6 +114,9 @@ final class DictateLocalDiagnostics: ObservableObject {
             managed = policy
             let previousStart = try consent.managedStart()
             switch policy {
+            case true where previousStart == DictateDiagnosticsConsent.stoppedByUser:
+                try ring.deactivate { }
+                enabled = false
             case true:
                 if let previousStart, previousStart > 0, try ring.resume() {
                     observationStart = Date(timeIntervalSince1970: previousStart)
@@ -118,7 +127,9 @@ final class DictateLocalDiagnostics: ObservableObject {
                 }
                 enabled = true
             case false:
-                try ring.deactivate { try consent.saveManagedStart(0) }
+                try ring.deactivate {
+                    if previousStart != DictateDiagnosticsConsent.stoppedByUser { try consent.saveManagedStart(0) }
+                }
                 enabled = false
             default:
                 if previousStart != nil {
@@ -154,7 +165,15 @@ final class DictateLocalDiagnostics: ObservableObject {
         guard let ring, let consent else { failure = .unavailable; return }
         latestSilentInput = nil
         do {
-            guard try consent.managedValue(consent.domain) == nil else { refreshPolicy(); return }
+            if let policy = try consent.managedValue(consent.domain) {
+                guard policy, !value else { refreshPolicy(); return }
+                try ring.deactivate {
+                    try consent.saveManagedStart(DictateDiagnosticsConsent.stoppedByUser)
+                    try consent.write(false)
+                }
+                resume()
+                return
+            }
             if value {
                 try ring.activate { try consent.write(true) }
                 observationStart = Date()

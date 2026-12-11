@@ -43,6 +43,7 @@ final class DictateLocalDiagnosticsTests: XCTestCase {
         XCTAssertNil(model.latestSilentInput)
         // The same opt-in contract also applies when management changes under a live app.
         try verifyManagedObservationLifecycle()
+        try verifyUserCanStopManagedObservation()
     }
 
     @MainActor private func verifyManagedObservationLifecycle() throws {
@@ -75,8 +76,6 @@ final class DictateLocalDiagnosticsTests: XCTestCase {
             first.refreshPolicy()
             start = first.observationStart
             XCTAssertEqual(try preference.managedStart(), start.timeIntervalSince1970)
-            first.setEnabled(false)
-            XCTAssertTrue(first.enabled)
             first.recordSilentInput()
             event = try XCTUnwrap(first.latestSilentInput)
             first.refreshPolicy()
@@ -104,6 +103,42 @@ final class DictateLocalDiagnosticsTests: XCTestCase {
         model.refreshPolicy()
         XCTAssertTrue(model.enabled)
         XCTAssertNil(model.latestSilentInput)
+        XCTAssertNil(try preference.managedStart())
+    }
+
+    @MainActor private func verifyUserCanStopManagedObservation() throws {
+        let policy = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let preference = DictateDiagnosticsConsent(domain: consent.domain + ".stop",
+                                                  managedValue: { _ in policy.withLock { $0 } })
+        defer {
+            try? preference.write(false)
+            try? preference.saveManagedStart(nil)
+        }
+        let directory = root.appendingPathComponent("stop")
+        do {
+            let model = try controller(using: preference, directory: directory)
+            model.setEnabled(true)
+            policy.withLock { $0 = true }
+            model.recordSilentInput()
+            XCTAssertNotNil(model.latestSilentInput)
+            model.setEnabled(false)
+            XCTAssertFalse(model.enabled)
+            XCTAssertFalse(try preference.read())
+            XCTAssertEqual(try preference.managedStart(), DictateDiagnosticsConsent.stoppedByUser)
+            XCTAssertNil(model.latestSilentInput)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("io.forit.fixture/Diagnostics/ring.json").path))
+        }
+        let relaunched = try controller(using: preference, directory: directory)
+        for applied in [true, false, true] {
+            policy.withLock { $0 = applied }
+            relaunched.recordSilentInput()
+            XCTAssertFalse(relaunched.enabled)
+            XCTAssertNil(relaunched.latestSilentInput)
+            XCTAssertEqual(try preference.managedStart(), DictateDiagnosticsConsent.stoppedByUser)
+        }
+        policy.withLock { $0 = nil }
+        relaunched.refreshPolicy()
+        XCTAssertFalse(relaunched.enabled)
         XCTAssertNil(try preference.managedStart())
     }
 
