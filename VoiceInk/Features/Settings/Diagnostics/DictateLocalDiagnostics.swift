@@ -8,13 +8,47 @@ struct DictateDiagnosticsConsent: Sendable {
     let domain: String
     private let key = "KeepDiagnosticEventsLocally"
 
-    func read() throws -> Bool {
+    // This distinct key is accepted only when macOS reports that a profile forces it.
+    // An ordinary defaults write must never masquerade as device management.
+    static let managedKey = "ManagedLocalDiagnosticsEnabled"
+    var managedValue: @Sendable (String) throws -> Bool? = { domain in
+        guard CFPreferencesAppSynchronize(domain as CFString) else { throw CocoaError(.fileReadUnknown) }
+        let key = DictateDiagnosticsConsent.managedKey as CFString
+        guard CFPreferencesAppValueIsForced(key, domain as CFString) else { return nil }
+        guard let value = CFPreferencesCopyAppValue(key, domain as CFString),
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+        return value as? Bool == true
+    }
+
+    private func localValue(_ name: String) throws -> CFPropertyList? {
         guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else {
             throw CocoaError(.fileReadUnknown)
         }
-        guard let value = CFPreferencesCopyValue(key as CFString, domain as CFString,
-                                                 kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else { return false }
+        return CFPreferencesCopyValue(name as CFString, domain as CFString,
+                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+    }
+
+    func read() throws -> Bool {
+        if let managed = try managedValue(domain) { return managed }
+        guard let value = try localValue(key) else { return false }
         return CFGetTypeID(value) == CFBooleanGetTypeID() && (value as? Bool == true)
+    }
+
+    // Receipt of the active managed period, in Unix seconds. Zero means managed off.
+    // A missing marker means this app has not applied a policy, or it has removed it.
+    func managedStart() throws -> TimeInterval? {
+        guard let value = try localValue("ManagedObservationStart") else { return nil }
+        guard CFGetTypeID(value) == CFNumberGetTypeID(), let number = value as? NSNumber,
+              number.doubleValue.isFinite, number.doubleValue >= 0 else { throw CocoaError(.fileReadCorruptFile) }
+        return number.doubleValue
+    }
+
+    func saveManagedStart(_ seconds: TimeInterval?) throws {
+        CFPreferencesSetValue("ManagedObservationStart" as CFString, seconds.map { NSNumber(value: $0) },
+                              domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
     func write(_ enabled: Bool) throws {
@@ -32,7 +66,11 @@ final class DictateLocalDiagnostics: ObservableObject {
         let domain = Bundle.main.bundleIdentifier.map { $0 + ".local-diagnostics" }
         let consent = domain.map { DictateDiagnosticsConsent(domain: $0) }
         let ring = ForITLocalDiagnostics.current { try consent?.read() ?? false }
-        return DictateLocalDiagnostics(ring: ring, consent: consent)
+        let model = DictateLocalDiagnostics(ring: ring, consent: consent)
+        // Managed preferences can change while a menu-bar app is running in a locked session.
+        model.policyUpdates = Timer.publish(every: 30, tolerance: 5, on: .main, in: .common)
+            .autoconnect().sink { [weak model] _ in model?.refreshPolicy() }
+        return model
     }()
 
     enum Failure {
@@ -44,6 +82,9 @@ final class DictateLocalDiagnostics: ObservableObject {
     @Published private(set) var observationStart = Date()
     @Published private(set) var latestSilentInput: Date?
 
+    @Published private(set) var managed: Bool?
+    private var policyUpdates: AnyCancellable?
+    private var policyApplied = false
     private let ring: ForITLocalDiagnostics?
     private let consent: DictateDiagnosticsConsent?
 
@@ -54,17 +95,56 @@ final class DictateLocalDiagnostics: ObservableObject {
     }
 
     private func resume() {
-        guard let ring, consent != nil else { failure = .unavailable; return }
+        policyApplied = false
+        refreshPolicy()
+    }
+
+    func refreshPolicy() {
+        guard let ring, let consent else { failure = .unavailable; return }
         do {
-            enabled = try ring.resume()
+            let policy = try consent.managedValue(consent.domain)
+            guard !policyApplied || policy != managed else { return }
+            policyApplied = false
+            managed = policy
+            let previousStart = try consent.managedStart()
+            switch policy {
+            case true:
+                if let previousStart, previousStart > 0, try ring.resume() {
+                    observationStart = Date(timeIntervalSince1970: previousStart)
+                } else {
+                    let start = Date()
+                    try ring.activate { try consent.saveManagedStart(start.timeIntervalSince1970) }
+                    observationStart = start
+                }
+                enabled = true
+            case false:
+                try ring.deactivate { try consent.saveManagedStart(0) }
+                enabled = false
+            default:
+                if previousStart != nil {
+                    // A profile never writes the user's own switch. On removal, restore
+                    // their choice and isolate any personal period from managed evidence.
+                    enabled = try consent.read()
+                    if enabled {
+                        try ring.activate { try consent.saveManagedStart(nil) }
+                        observationStart = Date()
+                    } else {
+                        try ring.deactivate { try consent.saveManagedStart(nil) }
+                    }
+                } else {
+                    enabled = try ring.resume()
+                }
+            }
+            policyApplied = true
             failure = nil
-            refreshEvidence()
+            readEvidence()
         } catch ForITLocalDiagnostics.AvailabilityError.writerInUse {
             enabled = false
             latestSilentInput = nil
             failure = .unavailable
         } catch {
-            enabled = (try? consent?.read()) == true
+            policyApplied = false
+            enabled = false
             latestSilentInput = nil
             failure = .resume
         }
@@ -74,6 +154,7 @@ final class DictateLocalDiagnostics: ObservableObject {
         guard let ring, let consent else { failure = .unavailable; return }
         latestSilentInput = nil
         do {
+            guard try consent.managedValue(consent.domain) == nil else { refreshPolicy(); return }
             if value {
                 try ring.activate { try consent.write(true) }
                 observationStart = Date()
@@ -89,6 +170,7 @@ final class DictateLocalDiagnostics: ObservableObject {
     }
 
     func recordSilentInput() {
+        refreshPolicy()
         guard enabled, failure != .erase, failure != .resume, let ring else { return }
         do {
             try ring.recordSilentInput()
@@ -99,6 +181,11 @@ final class DictateLocalDiagnostics: ObservableObject {
     }
 
     func refreshEvidence() {
+        refreshPolicy()
+        readEvidence()
+    }
+
+    private func readEvidence() {
         guard enabled, failure != .erase, failure != .resume, let ring else { latestSilentInput = nil; return }
         do {
             latestSilentInput = try ring.latestSilentInput(after: observationStart)

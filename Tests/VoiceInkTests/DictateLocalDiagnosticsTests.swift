@@ -1,6 +1,7 @@
 import ForITCommon
 import SwiftUI
 import XCTest
+import os
 @testable import VoiceInk
 
 final class DictateLocalDiagnosticsTests: XCTestCase {
@@ -14,9 +15,9 @@ final class DictateLocalDiagnosticsTests: XCTestCase {
         }
     }
 
-    @MainActor private func controller() throws -> DictateLocalDiagnostics {
-        let preference = consent
-        let ring = try XCTUnwrap(ForITLocalDiagnostics(bundleIdentifier: "io.forit.fixture", applicationSupport: root) {
+    @MainActor private func controller(using override: DictateDiagnosticsConsent? = nil, directory: URL? = nil) throws -> DictateLocalDiagnostics {
+        let preference = override ?? consent
+        let ring = try XCTUnwrap(ForITLocalDiagnostics(bundleIdentifier: "io.forit.fixture", applicationSupport: directory ?? root) {
             try preference.read()
         })
         return DictateLocalDiagnostics(ring: ring, consent: preference)
@@ -40,6 +41,70 @@ final class DictateLocalDiagnosticsTests: XCTestCase {
         XCTAssertNil(model.latestSilentInput)
         model.setEnabled(true)
         XCTAssertNil(model.latestSilentInput)
+        // The same opt-in contract also applies when management changes under a live app.
+        try verifyManagedObservationLifecycle()
+    }
+
+    @MainActor private func verifyManagedObservationLifecycle() throws {
+        // Use a second fixture directory: the ordinary controller owns its ring lock.
+        let unmanaged = DictateDiagnosticsConsent(domain: consent.domain + ".unforced")
+        CFPreferencesSetAppValue(DictateDiagnosticsConsent.managedKey as CFString, kCFBooleanTrue,
+                                 unmanaged.domain as CFString)
+        defer {
+            CFPreferencesSetAppValue(DictateDiagnosticsConsent.managedKey as CFString, nil, unmanaged.domain as CFString)
+            CFPreferencesAppSynchronize(unmanaged.domain as CFString)
+        }
+        XCTAssertTrue(CFPreferencesAppSynchronize(unmanaged.domain as CFString))
+        XCTAssertNil(try unmanaged.managedValue(unmanaged.domain))
+        XCTAssertFalse(try unmanaged.read())
+
+        let directory = root.appendingPathComponent("managed")
+        let policy = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let preference = DictateDiagnosticsConsent(domain: consent.domain + ".managed",
+                                                  managedValue: { _ in policy.withLock { $0 } })
+        defer {
+            try? preference.write(false)
+            try? preference.saveManagedStart(nil)
+        }
+        let start: Date
+        let event: Date
+        do {
+            let first = try controller(using: preference, directory: directory)
+            XCTAssertFalse(first.enabled)
+            policy.withLock { $0 = true }
+            first.refreshPolicy()
+            start = first.observationStart
+            XCTAssertEqual(try preference.managedStart(), start.timeIntervalSince1970)
+            first.setEnabled(false)
+            XCTAssertTrue(first.enabled)
+            first.recordSilentInput()
+            event = try XCTUnwrap(first.latestSilentInput)
+            first.refreshPolicy()
+            XCTAssertEqual(first.observationStart, start)
+        }
+        let model = try controller(using: preference, directory: directory)
+        XCTAssertEqual(model.observationStart.timeIntervalSince1970, start.timeIntervalSince1970, accuracy: 0.000001)
+        XCTAssertEqual(model.latestSilentInput, event)
+
+        policy.withLock { $0 = nil }
+        model.refreshPolicy()
+        XCTAssertFalse(model.enabled)
+        XCTAssertNil(model.latestSilentInput)
+        XCTAssertNil(try preference.managedStart())
+        XCTAssertFalse(try preference.read())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("io.forit.fixture/Diagnostics/ring.json").path))
+
+        model.setEnabled(true)
+        policy.withLock { $0 = false }
+        model.recordSilentInput()
+        XCTAssertFalse(model.enabled)
+        XCTAssertNil(model.latestSilentInput)
+        XCTAssertEqual(try preference.managedStart(), 0)
+        policy.withLock { $0 = nil }
+        model.refreshPolicy()
+        XCTAssertTrue(model.enabled)
+        XCTAssertNil(model.latestSilentInput)
+        XCTAssertNil(try preference.managedStart())
     }
 
     @MainActor func testCompetingWriterCanRetryWhenOwnerExits() async throws {
