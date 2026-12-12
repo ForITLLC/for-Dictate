@@ -355,6 +355,27 @@ final class SupportCompanyDictionary: ObservableObject {
     }
 }
 
+/// Check the reference that will receive the metadata, even if its original
+/// path has since been restored to the expected directory.
+enum PublicationBackup {
+    static func exclude(_ reference: CFURL, folder: Int32, sibling: URL) throws {
+        var held = stat(), adjacent = stat()
+        let keys = [URLResourceKey.fileIdentifierKey.rawValue, URLResourceKey.volumeIdentifierKey.rawValue]
+        guard Darwin.fstat(folder, &held) == 0, Darwin.lstat(sibling.path, &adjacent) == 0,
+              held.st_dev == adjacent.st_dev,
+              let volume = try sibling.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier,
+              let properties = CFURLCopyResourcePropertiesForKeys(reference, keys as CFArray, nil)?.takeRetainedValue()
+        else { throw CocoaError(.fileWriteNoPermission) }
+        let values = properties as NSDictionary
+        guard let inode = values[URLResourceKey.fileIdentifierKey.rawValue] as? NSNumber,
+              inode.uint64Value == held.st_ino,
+              let targetVolume = values[URLResourceKey.volumeIdentifierKey.rawValue] as? NSObject,
+              targetVolume.isEqual(volume),
+              CFURLSetResourcePropertyForKey(reference, kCFURLIsExcludedFromBackupKey, kCFBooleanTrue, nil)
+        else { throw CocoaError(.fileWriteNoPermission) }
+    }
+}
+
 private actor DistributionCache {
     struct Entry: Codable, Sendable {
         let binding: String
@@ -430,10 +451,9 @@ private actor DistributionCache {
         // Keep the file reference for the mutation. A path URL could be
         // redirected to an unrelated directory between validation and use.
         guard let reference = CFURLCreateFileReferenceURL(nil, directory as CFURL, nil)?.takeRetainedValue(),
-              let resolved = CFURLCreateFilePathURL(nil, reference, nil)?.takeRetainedValue(),
-              matches(folder, (resolved as URL).path), identitiesMatch(),
-              CFURLSetResourcePropertyForKey(reference, kCFURLIsExcludedFromBackupKey, kCFBooleanTrue, nil)
+              identitiesMatch()
         else { throw CocoaError(.fileWriteNoPermission) }
+        try PublicationBackup.exclude(reference, folder: folder, sibling: lockFile)
     }
 
     func ownsDirectory() -> Bool {

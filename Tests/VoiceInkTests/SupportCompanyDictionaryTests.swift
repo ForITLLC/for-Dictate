@@ -1,5 +1,7 @@
 import Foundation
+import CoreFoundation
 import CryptoKit
+import Darwin
 import os
 import XCTest
 @testable import VoiceInk
@@ -304,6 +306,38 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         let attempts = await feed.requests
         XCTAssertEqual(attempts.count, 3)
         XCTAssertEqual(other.snapshot?.terms.first?.canonicalSpelling, "SuccessorExample")
+        try assertBackupTargetsOnlyTheHeldFolder()
+    }
+
+    private func assertBackupTargetsOnlyTheHeldFolder() throws {
+        let manager = FileManager.default
+        let path = directory(), moved = directory(), replacement = directory(), witness = directory()
+        for url in [path, replacement, witness] {
+            try manager.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        let fd = Darwin.open(path.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return XCTFail("Could not open the synthetic cache directory") }
+        defer { _ = Darwin.close(fd) }
+        func exclusion(_ url: URL) throws -> Bool? {
+            try URL(fileURLWithPath: url.path, isDirectory: true)
+                .resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
+        let original = try exclusion(replacement)
+        // Resolve a reference to the substitute, then restore the original path.
+        try manager.moveItem(at: path, to: moved)
+        try manager.moveItem(at: replacement, to: path)
+        let substitute = try XCTUnwrap(CFURLCreateFileReferenceURL(nil, path as CFURL, nil)?.takeRetainedValue())
+        try manager.moveItem(at: path, to: replacement)
+        try manager.moveItem(at: moved, to: path)
+        XCTAssertThrowsError(try PublicationBackup.exclude(substitute, folder: fd, sibling: witness))
+        XCTAssertEqual(try exclusion(replacement), original)
+        // A reference to the held object still targets it after a rename.
+        let owned = try XCTUnwrap(CFURLCreateFileReferenceURL(nil, path as CFURL, nil)?.takeRetainedValue())
+        try manager.moveItem(at: path, to: moved)
+        try manager.moveItem(at: replacement, to: path)
+        try PublicationBackup.exclude(owned, folder: fd, sibling: witness)
+        XCTAssertEqual(try exclusion(moved), true)
+        XCTAssertEqual(try exclusion(path), original)
     }
 
     func testMissingCapabilityCannotUseCacheOrMakeARequest() async throws {
