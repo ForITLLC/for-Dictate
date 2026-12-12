@@ -1,4 +1,5 @@
 import Combine
+import CoreFoundation
 import CryptoKit
 import Darwin
 import Foundation
@@ -223,12 +224,11 @@ final class SupportCompanyDictionary: ObservableObject {
                 }
                 // Decide once after ownership validation, with no suspension
                 // between testing the old window and installing the new one.
-                let instant = ContinuousClock().now
-                let checkedAt = now()
+                let (baseline, instant, checkedAt) = validationSample()
                 if var entry = cached, let snapshot, entry.version == validator,
                    validity?.permits(checkedAt, instant: instant) == true {
                     entry.checkedAt = checkedAt
-                    entry.bootTime = bootTime()
+                    entry.bootTime = baseline
                     let window = PublicationValidity(checkedAt: checkedAt, now: checkedAt, instant: instant)
                     install(snapshot, entry: entry, state: reachable == false ? .offline : .ready, window: window)
                     resetBackoff()
@@ -251,10 +251,9 @@ final class SupportCompanyDictionary: ObservableObject {
                       response.header("ETag") == loaded.version,
                       snapshot?.version != loaded.version || snapshot == loaded
                 else { await discard(); return }
-                let instant = ContinuousClock().now
-                let checkedAt = now()
+                let (baseline, instant, checkedAt) = validationSample()
                 let entry = DistributionCache.Entry(binding: binding, version: loaded.version,
-                                                     checkedAt: checkedAt, bootTime: bootTime(), body: response.body)
+                                                     checkedAt: checkedAt, bootTime: baseline, body: response.body)
                 let window = PublicationValidity(checkedAt: checkedAt, now: checkedAt, instant: instant)
                 install(loaded, entry: entry, state: reachable == false ? .offline : .ready, window: window)
                 resetBackoff()
@@ -281,6 +280,14 @@ final class SupportCompanyDictionary: ObservableObject {
             throw CompanyDictionaryTransportError.bodyTooLarge
         }
         return try JSONDecoder().decode(SupportDictionaryPublication.self, from: data)
+    }
+
+    /// Sample the durable baseline first on both 200 and 304. A suspension
+    /// between clock reads must never give a restarted client extra time.
+    private func validationSample() -> (SupportBootTime?, ContinuousClock.Instant, Date) {
+        let baseline = bootTime()
+        let instant = ContinuousClock().now
+        return (baseline, instant, now())
     }
 
     private func isCurrent(_ entry: DistributionCache.Entry) -> Bool {
@@ -409,13 +416,24 @@ private actor DistributionCache {
         if owner >= 0 { _ = Darwin.close(owner); owner = -1 }
     }
 
+    private func matches(_ fd: Int32, _ path: String) -> Bool {
+        var held = stat(), current = stat()
+        return fd >= 0 && Darwin.fstat(fd, &held) == 0 && Darwin.lstat(path, &current) == 0
+            && held.st_dev == current.st_dev && held.st_ino == current.st_ino
+    }
+
     private func identitiesMatch() -> Bool {
-        func matches(_ fd: Int32, _ path: String) -> Bool {
-            var held = stat(), current = stat()
-            return fd >= 0 && Darwin.fstat(fd, &held) == 0 && Darwin.lstat(path, &current) == 0
-                && held.st_dev == current.st_dev && held.st_ino == current.st_ino
-        }
         return matches(owner, lockFile.path) && matches(folder, directory.path)
+    }
+
+    private func excludeOwnedDirectoryFromBackup() throws {
+        // Keep the file reference for the mutation. A path URL could be
+        // redirected to an unrelated directory between validation and use.
+        guard let reference = CFURLCreateFileReferenceURL(nil, directory as CFURL, nil)?.takeRetainedValue(),
+              let resolved = CFURLCreateFilePathURL(nil, reference, nil)?.takeRetainedValue(),
+              matches(folder, (resolved as URL).path), identitiesMatch(),
+              CFURLSetResourcePropertyForKey(reference, kCFURLIsExcludedFromBackupKey, kCFBooleanTrue, nil)
+        else { throw CocoaError(.fileWriteNoPermission) }
     }
 
     func ownsDirectory() -> Bool {
@@ -476,10 +494,7 @@ private actor DistributionCache {
         let temporary = "." + UUID().uuidString
         do {
             // Exclude the cache directory before creating any temporary content.
-            var cacheURL = directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try cacheURL.setResourceValues(values)
+            try excludeOwnedDirectoryFromBackup()
             guard ownsDirectory() else { return false }
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary

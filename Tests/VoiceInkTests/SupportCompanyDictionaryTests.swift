@@ -195,6 +195,54 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             XCTAssertEqual(attempts.count, 2)
             XCTAssertEqual(attempts.last?.etag != nil, expected)
         }
+        for status in [200, 304] {
+            try await assertValidationDelayCountsAfterRestart(status: status)
+        }
+    }
+
+    private func assertValidationDelayCountsAfterRestart(status: Int) async throws {
+        let session = UUID(), created = Date(), grant = Self.grant("sampling")
+        let url = directory(), feed = Feed()
+        let clock = OSAllocatedUnfairLock(initialState: (armed: false, seconds: 100.0))
+        do {
+            let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed,
+                now: {
+                    // Simulate a pause during the validation wall-clock read.
+                    clock.withLock { state in
+                        if state.armed {
+                            state.seconds += 120
+                            state.armed = false
+                        }
+                    }
+                    return created
+                }, bootTime: { SupportBootTime(session: session, seconds: clock.withLock { $0.seconds }) })
+            let body = try response("SampleExample")
+            if status == 304 {
+                await feed.queue(body)
+                await client.refresh()
+                XCTAssertEqual(client.state, .ready)
+            }
+            await feed.hold()
+            let pending = Task { await client.refresh() }
+            await feed.waitForRequest()
+            clock.withLock { $0.armed = true }
+            await feed.release(status == 200 ? body : .init(status: 304, headers: body.headers, body: Data()))
+            await pending.value
+            XCTAssertEqual(client.state, .ready)
+            XCTAssertEqual(clock.withLock { $0.seconds }, 220)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.appendingPathComponent("active-publication.plist").path))
+        }
+        // A late boot sample would grant one more minute even though the
+        // original allowance has already expired by a minute.
+        let elapsed = SupportCompanyDictionary.offlineLifetime + 60
+        let restarted = SupportCompanyDictionary(capability: grant, directory: url, transport: feed,
+            now: { created.addingTimeInterval(7200) },
+            bootTime: { SupportBootTime(session: session, seconds: 100 + elapsed) })
+        await restarted.refresh()
+        XCTAssertNil(restarted.snapshot)
+        let attempts = await feed.requests
+        XCTAssertEqual(attempts.count, status == 200 ? 2 : 3)
+        XCTAssertNil(attempts.last?.etag)
     }
 
     func testObservedClockWithdrawalCannotReverseWhenTimeReturns() async throws {
@@ -224,6 +272,10 @@ final class SupportCompanyDictionaryTests: XCTestCase {
 
     func testDirectoryReplacementWithdrawsOldOwnerWithoutTouchingSuccessor() async throws {
         let url = directory(), moved = directory(), feed = Feed(), grant = Self.grant("moved")
+        func excludedFromBackup() throws -> Bool? {
+            let current = URL(fileURLWithPath: url.path, isDirectory: true)
+            return try current.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
         let first = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
         let other = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
         await feed.queue(try response("FirstExample"))
@@ -233,14 +285,17 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         await feed.waitForRequest()
         try FileManager.default.moveItem(at: url, to: moved)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let originalExclusion = try excludedFromBackup()
         await other.refresh()
         XCTAssertNil(other.snapshot)
         await feed.release(try response("LateExample", version: "late"))
         await request.value
         XCTAssertNil(first.snapshot)
+        XCTAssertEqual(try excludedFromBackup(), originalExclusion)
         await feed.queue(try response("SuccessorExample", version: "next"))
         await other.refresh()
         XCTAssertEqual(other.state, .ready)
+        XCTAssertEqual(try excludedFromBackup(), true)
         let file = url.appendingPathComponent("active-publication.plist")
         let saved = try Data(contentsOf: file)
         await first.refresh()
