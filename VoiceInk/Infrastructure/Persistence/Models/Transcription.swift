@@ -97,3 +97,12 @@ final class Transcription {
         aiRequestUserMessage = nil
     }
 }
+
+extension Transcription {
+    /// History retains what was sent, even if the response loses its company authorization.
+    func recordEnhancement(_ response: EnhancementResponse, correcting: (String) -> String = { $0 }) {
+        aiRequestSystemMessage = response.request?.systemMessage
+        aiRequestUserMessage = response.request?.userMessage
+        enhancedText = response.enhancedText(applying: correcting)
+    }
+}

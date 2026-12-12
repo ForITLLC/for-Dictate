@@ -19,7 +19,7 @@ final class SupportCompanyDictionary: ObservableObject {
     }()
 
     @Published private(set) var state: State = .loading
-    @Published private(set) var snapshot: CompanyDictionarySnapshot?
+    @Published private(set) var snapshot: SupportDictionaryPublication?
 
     static let offlineLifetime: TimeInterval = 24 * 60 * 60
     private let capability: String?
@@ -27,9 +27,13 @@ final class SupportCompanyDictionary: ObservableObject {
     private let transport: any CompanyDictionaryTransport
     private let disk: DistributionCache?
     private let now: @Sendable () -> Date
-    private let publish: (CompanyDictionarySnapshot?, Date?) -> Void
+    private let publish: (SupportDictionaryPublication?, Date?) -> Void
     private var cached: DistributionCache.Entry?
     private var didRestore = false
+    private var reachable: Bool?
+    private var recheckAfterFlight = false
+    private var retryDelay: UInt64 = 30
+    private var retryTask: Task<Void, Never>?
     private var inFlight: Task<Void, Never>?
     private var scheduler: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
@@ -37,7 +41,7 @@ final class SupportCompanyDictionary: ObservableObject {
 
     init(capability: String?, directory: URL, transport: any CompanyDictionaryTransport,
          now: @escaping @Sendable () -> Date = { Date() },
-         publish: @escaping (CompanyDictionarySnapshot?, Date?) -> Void = { _, _ in }) {
+         publish: @escaping (SupportDictionaryPublication?, Date?) -> Void = { _, _ in }) {
         self.capability = capability.flatMap { Self.validCapability($0) ? $0 : nil }
         binding = self.capability.map { DistributionCache.digest(Data($0.utf8)) }
         self.transport = transport
@@ -47,7 +51,7 @@ final class SupportCompanyDictionary: ObservableObject {
     }
 
     /// An in-memory presentation fixture has no transport, filesystem or timer effects.
-    init(preview: State, snapshot: CompanyDictionarySnapshot?) {
+    init(preview: State, snapshot: SupportDictionaryPublication?) {
         capability = nil
         binding = nil
         transport = SupportCompanyDictionaryTransport()
@@ -65,7 +69,7 @@ final class SupportCompanyDictionary: ObservableObject {
     }
 
     private static func validCapability(_ value: String) -> Bool {
-        (1...4096).contains(value.utf8.count) && value.utf8.allSatisfy { (0x21...0x7e).contains($0) }
+        value.hasPrefix("fspk_") && (32...4096).contains(value.utf8.count) && value.utf8.allSatisfy { (0x21...0x7e).contains($0) }
     }
 
     private static func bundledCapability() -> String? {
@@ -82,6 +86,7 @@ final class SupportCompanyDictionary: ObservableObject {
         expiryTask?.cancel()
         inFlight?.cancel()
         monitor?.cancel()
+        retryTask?.cancel()
     }
 
     func start() {
@@ -94,35 +99,56 @@ final class SupportCompanyDictionary: ObservableObject {
         }
         let watcher = NWPathMonitor()
         watcher.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
-            Task { @MainActor [weak self] in await self?.refresh() }
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in await self?.networkChanged(isSatisfied: online) }
         }
         monitor = watcher
         watcher.start(queue: DispatchQueue(label: "io.forit.dictate.company-dictionary.reachability"))
     }
 
+    func networkChanged(isSatisfied: Bool) async {
+        let previous = reachable
+        reachable = isSatisfied
+        if !isSatisfied {
+            if let cached, isCurrent(cached) { state = .offline }
+            return
+        }
+        // NWPathMonitor may replace one usable interface with another without emitting an offline state.
+        if previous != nil && inFlight != nil { recheckAfterFlight = true }
+        await refresh()
+    }
+
     func refresh() async {
         guard disk != nil else { return }
         if let inFlight { await inFlight.value; return }
-        let task = Task { await self.synchronize() }
+        let task = Task {
+            defer { inFlight = nil }
+            repeat {
+                recheckAfterFlight = false
+                await synchronize()
+            } while recheckAfterFlight && reachable != false && state != .ready
+        }
         inFlight = task
         await task.value
-        inFlight = nil
     }
 
     private func synchronize() async {
         guard let disk else { return }
         guard let capability, let binding else { await discard(); return }
+        // Consume the durable offline permit before sending a request which could deny it.
+        // After a crash or failed purge, an unvalidated copy cannot be rediscovered at launch.
+        let previous: DistributionCache.Entry?
+        do { previous = try await disk.take() }
+        catch { await discard(); return }
         if !didRestore {
             didRestore = true
-            if let entry = await disk.load(), entry.binding == binding, isCurrent(entry),
+            if let entry = previous, entry.binding == binding, isCurrent(entry),
                let loaded = try? decode(entry.body), loaded.version == entry.version {
                 install(loaded, entry: entry, state: .offline)
-            } else {
-                await disk.clear()
             }
         }
         if let cached, !isCurrent(cached) { await discard() }
+        if reachable == false { await markOffline(); return }
         do {
             let response = try await transport.send(.init(endpoint: .distribution, credential: capability,
                                                           etag: cached?.version))
@@ -136,37 +162,38 @@ final class SupportCompanyDictionary: ObservableObject {
                 else { await discard(); return }
                 let entry = DistributionCache.Entry(binding: binding, version: loaded.version,
                                                      checkedAt: now(), body: response.body)
-                install(loaded, entry: entry, state: .ready)
+                install(loaded, entry: entry, state: reachable == false ? .offline : .ready)
+                resetBackoff()
                 await disk.save(entry)
             case 304:
                 guard var entry = cached, let snapshot, response.body.isEmpty,
                       response.header("ETag") == entry.version else { await discard(); return }
                 entry.checkedAt = now()
-                install(snapshot, entry: entry, state: .ready)
+                install(snapshot, entry: entry, state: reachable == false ? .offline : .ready)
+                resetBackoff()
                 await disk.save(entry)
             case 408, 429, 500...599:
                 await markOffline()
+                scheduleRetry()
             default:
                 await discard()
             }
         } catch CompanyDictionaryTransportError.unavailable {
             await markOffline()
+            scheduleRetry()
         } catch let error as URLError where error.code != .cancelled {
             await markOffline()
+            scheduleRetry()
         } catch {
             await discard()
         }
     }
 
-    private func decode(_ data: Data) throws -> CompanyDictionarySnapshot {
+    private func decode(_ data: Data) throws -> SupportDictionaryPublication {
         guard data.count <= CompanyDictionaryRequest.Endpoint.distribution.maximumBytes else {
             throw CompanyDictionaryTransportError.bodyTooLarge
         }
-        let value = try JSONDecoder().decode(CompanyDictionarySnapshot.self, from: data)
-        guard !value.canEdit, value.terms.allSatisfy(\.isActive) else {
-            throw CompanyDictionaryTransportError.invalidResponse
-        }
-        return value
+        return try JSONDecoder().decode(SupportDictionaryPublication.self, from: data)
     }
 
     private func isCurrent(_ entry: DistributionCache.Entry) -> Bool {
@@ -174,7 +201,7 @@ final class SupportCompanyDictionary: ObservableObject {
         return age >= 0 && age < Self.offlineLifetime
     }
 
-    private func install(_ value: CompanyDictionarySnapshot, entry: DistributionCache.Entry, state: State) {
+    private func install(_ value: SupportDictionaryPublication, entry: DistributionCache.Entry, state: State) {
         let deadline = entry.checkedAt.addingTimeInterval(Self.offlineLifetime)
         publish(value, deadline)
         cached = entry
@@ -192,6 +219,25 @@ final class SupportCompanyDictionary: ObservableObject {
     private func markOffline() async {
         guard let cached, isCurrent(cached) else { await discard(); return }
         state = .offline
+        await disk?.save(cached)
+    }
+
+    private func resetBackoff() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryDelay = 30
+    }
+
+    private func scheduleRetry() {
+        guard scheduler != nil, reachable != false else { return }
+        retryTask?.cancel()
+        let seconds = retryDelay
+        retryDelay = min(seconds * 2, 900)
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
     }
 
     private func discard() async {
@@ -246,8 +292,21 @@ private actor DistributionCache {
         return data
     }
 
-    func load() -> Entry? {
-        guard let data = try? Self.read(file, limit: 1024 * 1024),
+    func take() throws -> Entry? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let entry = load()
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch {
+            // A read-only directory must never admit an authorization probe while
+            // an older positive entry is still eligible to be restored on restart.
+            try Data().write(to: file, options: .atomic)
+        }
+        return entry
+    }
+
+    private func load() -> Entry? {
+        guard let data = try? Self.read(file, limit: CompanyDictionaryRequest.Endpoint.distribution.maximumBytes + 64 * 1024),
               let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
               entry.body.count <= CompanyDictionaryRequest.Endpoint.distribution.maximumBytes,
               entry.checksum == Self.digest(entry.body) else { return nil }

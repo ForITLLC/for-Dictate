@@ -224,7 +224,6 @@ class AudioTranscriptionManager: ObservableObject {
                         text: vocabulary.finalizeCompanySpelling(cleanedText),
                         rawText: modelOutput,
                         duration: duration,
-                        enhancedText: vocabulary.finalizeCompanySpelling(enhancementResult.text),
                         audioFileURL: permanentURL.absoluteString,
                         transcriptionModelName: currentModel.displayName,
                         aiEnhancementModelName: enhancementConfiguration.modelName
@@ -233,12 +232,11 @@ class AudioTranscriptionManager: ObservableObject {
                             ?? enhancementConfiguration.prompt?.title,
                         transcriptionDuration: transcriptionDuration,
                         enhancementDuration: enhancementResult.duration,
-                        aiRequestSystemMessage: enhancementResult.systemMessage,
-                        aiRequestUserMessage: enhancementResult.userMessage,
                         modeName: modeMetadata.name,
                         modeEmoji: modeMetadata.emoji,
                         transcriptionStatus: .completed
                     )
+                    transcription.recordEnhancement(enhancementResult.response, correcting: vocabulary.finalizeCompanySpelling)
                 } catch {
                     let failureMessage = EnhancementFailureFormatter.message(for: error)
                     transcription = Transcription(

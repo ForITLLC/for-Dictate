@@ -64,6 +64,12 @@ fi
 security find-identity -v -p codesigning "$FORIT_CODESIGN_KEYCHAIN" | grep -q "$FORIT_CODESIGN_IDENTITY" \
   || fail "identity $FORIT_CODESIGN_IDENTITY is not in $FORIT_CODESIGN_KEYCHAIN"
 
+# Only the descriptor number is metadata. The reader consumes the private input
+# once at packaging and writes the validated resource directly into the app.
+[[ ${FORIT_COMPANY_DICTIONARY_INPUT_FD:-} =~ ^[0-9]+$ ]] || fail 'private dictionary input descriptor unavailable'
+(( FORIT_COMPANY_DICTIONARY_INPUT_FD >= 3 )) || fail 'invalid private dictionary input descriptor'
+: <&"$FORIT_COMPANY_DICTIONARY_INPUT_FD" || fail 'private dictionary input descriptor is closed'
+
 # Keep the former workflow's GPL public-source check in the app-owned path,
 # including builds staged from the private mirror.
 public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' \
@@ -72,7 +78,9 @@ public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' 
 
 rm -rf "$OUT" "$DERIVED"
 mkdir -p "$OUT"
-STAGE=""
+WORK=$(mktemp -d "$REPO_ROOT/build/.forit-distribution.XXXXXXXX")
+STAGE="$WORK/image"
+DMG="$WORK/$BASENAME.dmg"
 finish() {
   local result=$?
   trap - EXIT
@@ -80,10 +88,14 @@ finish() {
       --build "$BUILD" --version "$VERSION" --exit-code "$result"; then
     (( result != 0 )) || result=1
   fi
-  [[ -z $STAGE ]] || rm -rf "$STAGE"
+  rm -rf "$WORK"
+  if (( result != 0 )); then
+    rm -f "$OUT/$BASENAME.dmg" "$OUT/$BASENAME.dmg.sha256"
+  fi
   exit "$result"
 }
 trap finish EXIT
+mkdir "$STAGE"
 { "$FORIT_XCODEBUILD" -version; /usr/bin/xcrun --show-sdk-version; } > "$OUT/toolchain.log" 2>&1
 
 # Synthetic checks compile the actual new Foundation helpers without launching
@@ -158,7 +170,7 @@ grep -q '\*\* BUILD SUCCEEDED \*\*' "$OUT/xcodebuild.log" || fail "xcodebuild di
 
 BUILT_APP="$DERIVED/Build/Products/Release/VoiceInk.app"
 [[ -d $BUILT_APP ]] || fail "built app not found at $BUILT_APP"
-APP="$OUT/$APP_NAME.app"
+APP="$STAGE/$APP_NAME.app"
 ditto "$BUILT_APP" "$APP"
 
 INFO="$APP/Contents/Info.plist"
@@ -179,9 +191,8 @@ fi
 
 # The private release host supplies the app-only Support grant. Validate and copy
 # only its dictionary fields before signing, without writing the grant to logs.
-[[ -n ${FORIT_COMPANY_DICTIONARY_CAPABILITY_PLIST:-} ]] || fail 'private company dictionary release input is unavailable'
 /usr/bin/python3 scripts/forit-package-dictionary-capability.py \
-  "$FORIT_COMPANY_DICTIONARY_CAPABILITY_PLIST" "$APP/Contents/Resources"
+  "$APP/Contents/Resources" <&"$FORIT_COMPANY_DICTIONARY_INPUT_FD"
 
 # --- Sign every nested piece of code, deepest first, then the app. ---
 sign() {
@@ -236,9 +247,9 @@ notarize() {
 }
 
 if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
-  ditto -c -k --keepParent "$APP" "$OUT/app-for-notary.zip"
-  notarize "$OUT/app-for-notary.zip" app
-  rm -f "$OUT/app-for-notary.zip"
+  ditto -c -k --keepParent "$APP" "$WORK/app-for-notary.zip"
+  notarize "$WORK/app-for-notary.zip" app
+  rm -f "$WORK/app-for-notary.zip"
   xcrun stapler staple "$APP" > "$OUT/stapler-app.log" 2>&1
   xcrun stapler validate "$APP" >> "$OUT/stapler-app.log" 2>&1
   spctl -a -t execute -vv "$APP" 2>&1 | tee "$OUT/spctl-app.txt"
@@ -246,11 +257,8 @@ fi
 
 # --- DMG ---
 log "Packaging $BASENAME.dmg"
-STAGE=$(mktemp -d "$OUT/dmg-stage.XXXXXX")
-ditto "$APP" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
 cp LICENSE "$STAGE/LICENSE (GPLv3).txt"
-DMG="$OUT/$BASENAME.dmg"
 hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
 codesign --force --timestamp --keychain "$FORIT_CODESIGN_KEYCHAIN" --sign "$FORIT_CODESIGN_IDENTITY" "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
@@ -260,6 +268,7 @@ if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
   xcrun stapler validate "$DMG" >> "$OUT/stapler-dmg.log" 2>&1
   spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1 | tee "$OUT/spctl-dmg.txt"
 fi
+mv "$DMG" "$OUT/$BASENAME.dmg"
 (cd "$OUT" && shasum -a 256 "$BASENAME.dmg" > "$BASENAME.dmg.sha256")
 
 cat > "$OUT/SOURCE.txt" <<EOF
@@ -270,5 +279,4 @@ License: GNU General Public License v3.0 (LICENSE). ForIT Dictate is ForIT's bui
 Prakash Joshi Pax (https://github.com/Beingpax/VoiceInk). The complete source for this build, including this
 script, is at the commit above.
 EOF
-rm -rf "$APP"
-log "Done: $DMG"
+log "Done: $OUT/$BASENAME.dmg"

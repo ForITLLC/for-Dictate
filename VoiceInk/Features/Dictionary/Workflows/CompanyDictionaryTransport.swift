@@ -10,7 +10,7 @@ struct CompanyDictionaryRequest: Sendable {
             case .mint, .revoke: "/api/app/v1/session"
             case .identity: "/api/app/v1/me"
             case .dictionary: "/api/v1/company-dictionary"
-            case .distribution: "/api/v1/company-dictionary/managed"
+            case .distribution: "/api/product/v1/company-dictionary"
             }
         }
 
@@ -25,7 +25,7 @@ struct CompanyDictionaryRequest: Sendable {
         var maximumBytes: Int {
             switch self {
             case .dictionary: 16 * 1_024 * 1_024
-            case .distribution: 512 * 1_024
+            case .distribution: 8 * 1_024 * 1_024 // 1,000 rows including up to 12 UTF-16-bounded forms and their observations.
             case .identity: 256 * 1_024
             case .mint, .revoke: 16 * 1_024
             }

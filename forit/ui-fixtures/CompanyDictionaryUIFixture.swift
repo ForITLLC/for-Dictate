@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CryptoKit
 import ForITCommon
 import Foundation
 import SwiftUI
@@ -9,11 +10,12 @@ private enum FixtureFailure: Error { case invalidInput, assertion(String), actio
 @MainActor
 private struct FixtureHost: View {
     @ObservedObject var dictionary: SupportCompanyDictionary
+    @ObservedObject var vocabulary: SharedVocabularyService
     @State private var selection = DictionaryLandingSection.initial
 
     var body: some View {
         DictionaryLandingView(selection: $selection) {
-            CompanyDictionaryView(dictionary: dictionary)
+            CompanyDictionaryView(dictionary: dictionary, vocabulary: vocabulary)
         } personal: {
             Text("Personal vocabulary fixture").accessibilityIdentifier("fixture.personal")
         } replacements: {
@@ -36,25 +38,28 @@ private actor FixtureTransport: CompanyDictionaryTransport {
 }
 
 private enum FixtureData {
-    static let version = "\"synthetic-ui-read-active\""
-    static func body(empty: Bool, long: Bool, now: Date, replacement: Bool = false) throws -> Data {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let timestamp = formatter.string(from: now)
-        let words = empty ? [] : replacement ? ["Thistledown"] : (long ? [String(repeating: "名", count: 100), "Northbridge", "Alexandra Reyes"] :
-            ["Alexandra Reyes", "Northbridge", "ForIT example"])
-        let rows = words.enumerated().map { index, word -> [String: Any] in
-            ["term_id": String(format: "20000000-0000-0000-0000-%012d", replacement ? 19 : index + 1),
-             "canonical_spelling": word, "spoken_forms": index == 1 ? ["Delta call"] :
-                (long ? (1...12).map { "Alias \($0) " + String(repeating: "spoken name ", count: 7) } : ["Example alias \(index)"]),
-             "meaning": long ? String(repeating: "Long explanatory meaning. ", count: 19) : "Synthetic example only",
-             "kind": index == 0 ? "person" : "product", "is_active": true,
-             "revision": 1, "updated_at": timestamp]
+    static func body(fixture: String, replacement: Bool = false) throws -> Data {
+        let spellings: [String]
+        if replacement {
+            spellings = ["Tallowfern"]
+        } else {
+            switch fixture {
+            case "empty": spellings = []
+            case "longnames": spellings = [String(repeating: "葉", count: 65)]
+            case "term-budget": spellings = (0..<280).map { String(format: "Fablegrain %03d", $0) }
+            case "byte-budget": spellings = (0..<55).map { String(format: "Fablegrain %03d ", $0) + String(repeating: "葉", count: 43) }
+            default: spellings = ["Brindlevane", "Emberwash", "Wispfen"]
+            }
         }
+        let rows: [[String: Any]] = spellings.map { word in
+            ["canonical_spelling": word,
+             "spoken_forms": word == "Emberwash" ? ["ember wash", "amber wosh"] : [],
+             "observed_spoken_forms": word == "Emberwash" ? ["amber wosh"] : []]
+        }
+        let tagInput = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+        let digest = SHA256.hash(data: tagInput).map { String(format: "%02x", $0) }.joined()
         return try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1, "companyId": CompanyDictionarySnapshot.supportCompanyID,
-            "version": replacement ? "\"synthetic-ui-updated\"" : version, "terms": rows, "total": rows.count,
-            "updated_at": empty ? NSNull() as Any : timestamp, "canEdit": false,
+            "schemaVersion": 1, "version": "\"" + digest + "\"", "terms": rows, "total": rows.count
         ])
     }
 }
@@ -265,29 +270,40 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             throw FixtureFailure.invalidInput
         }
         NSApp.appearance = appearance // Before constructing views or exercising controls.
-        let allowed = ["full", "loading", "unavailable", "offline", "empty", "search", "longnames", "updated", "withdrawn", "navigation"]
+        let allowed = ["full", "loading", "unavailable", "offline", "empty", "search", "observed-search", "longnames", "term-budget", "byte-budget", "updated", "withdrawn", "navigation"]
         guard allowed.contains(fixture) else { throw FixtureFailure.invalidInput }
-        let now = Date()
-        let body = try FixtureData.body(empty: fixture == "empty", long: fixture == "longnames", now: now)
-        let snapshot = try JSONDecoder().decode(CompanyDictionarySnapshot.self, from: body)
-        let updated = try FixtureData.body(empty: false, long: false, now: now, replacement: true)
-        let revision = try JSONDecoder().decode(CompanyDictionarySnapshot.self, from: updated).version
+        let body = try FixtureData.body(fixture: fixture)
+        let snapshot = try JSONDecoder().decode(SupportDictionaryPublication.self, from: body)
+        let updated = try FixtureData.body(fixture: fixture, replacement: true)
+        let replacement = try JSONDecoder().decode(SupportDictionaryPublication.self, from: updated)
         func ok(_ bytes: Data, _ version: String) -> CompanyDictionaryHTTPResponse {
             .init(status: 200, headers: ["ETag": version, "Content-Type": "application/json"], body: bytes)
         }
+        let unavailable = CompanyDictionaryHTTPResponse(status: 503, headers: [:], body: Data())
         let withdrawal = CompanyDictionaryHTTPResponse(status: 403, headers: [:], body: Data())
-        let transport = FixtureTransport([ok(body, snapshot.version), fixture == "withdrawn" ? withdrawal : ok(updated, revision)])
-        let dictionary: SupportCompanyDictionary
+        let second: CompanyDictionaryHTTPResponse
         switch fixture {
-        case "loading": dictionary = .init(preview: .loading, snapshot: nil)
-        case "unavailable": dictionary = .init(preview: .unavailable, snapshot: nil)
-        case "offline": dictionary = .init(preview: .offline, snapshot: snapshot)
-        default:
-            dictionary = .init(capability: "synthetic-fixture-read-only",
-                               directory: output.appendingPathComponent("isolated"), transport: transport)
-            await dictionary.refresh()
+        case "offline": second = unavailable
+        case "withdrawn": second = withdrawal
+        default: second = ok(updated, replacement.version)
         }
-        let surface = FixtureHost(dictionary: dictionary)
+        let transport = FixtureTransport([fixture == "unavailable" ? unavailable : ok(body, snapshot.version), second])
+        let directory = output.appendingPathComponent("isolated", isDirectory: true)
+        let vocabulary = SharedVocabularyService(files: .init(catalogURL: directory.appendingPathComponent("catalog.json"),
+                                                              preferencesURL: directory.appendingPathComponent("preferences.json")),
+                                                 cache: SharedVocabularyCache())
+        let dictionary = SupportCompanyDictionary(capability: "fspk_" + String(repeating: "x", count: 40),
+                                                 directory: directory.appendingPathComponent("distribution"), transport: transport) { value, expiry in
+            vocabulary.setDistributionSnapshot(value, validUntil: expiry)
+        }
+        if fixture != "loading" { await dictionary.refresh() }
+        if fixture == "offline" {
+            await dictionary.refresh()
+            guard dictionary.state == .offline, dictionary.snapshot?.version == snapshot.version else {
+                throw FixtureFailure.assertion("503 after a current publication did not show the offline copy")
+            }
+        }
+        let surface = FixtureHost(dictionary: dictionary, vocabulary: vocabulary)
         let hosting = NSHostingView(rootView: surface)
         let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 100, y: 100), size: requestedSize),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -301,11 +317,13 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         _ = try await prepareSurface(parent: window, size: requestedSize, appearance: appearance,
                                      dark: look == "dark", phase: "initial dictionary window geometry and appearance")
 
-        let originalID = "dictate.companyDictionary.term.20000000-0000-0000-0000-000000000001"
-        let changedID = "dictate.companyDictionary.term.20000000-0000-0000-0000-000000000019"
+        let rowPrefix = "dictate.companyDictionary.term."
+        let excludedPrefix = "dictate.companyDictionary.excluded."
+        let originalID = rowPrefix + (snapshot.terms.first?.id ?? "")
+        let changedID = rowPrefix + replacement.terms[0].id
         func visible(_ id: String) -> Bool { OwnUI.nodes().contains { $0.identifier == id } }
         try await OwnUI.wait("company terms are the initial section") { visible("dictate.companyDictionary.status") }
-        if ["full", "offline", "search", "longnames", "updated", "withdrawn", "navigation"].contains(fixture) {
+        if ["full", "offline", "search", "observed-search", "longnames", "updated", "withdrawn", "navigation"].contains(fixture) {
             try await OwnUI.wait("company canonical spelling appears directly") { visible(originalID) }
             interactions.append(["name": "canonical spelling present on initial Dictionary section", "status": "observed"])
         }
@@ -322,12 +340,27 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             }
             interactions.append(["name": "cloud revision or withdrawal updates the open Dictionary", "status": "observed"])
         }
-        if fixture == "search" {
-            try OwnUI.search("Delta call")
+        if fixture == "search" || fixture == "observed-search" {
+            try OwnUI.search(fixture == "search" ? "ember wash" : "amber wosh")
             try await OwnUI.wait("keyboard alias search filters terms") {
-                visible("dictate.companyDictionary.term.20000000-0000-0000-0000-000000000002") && !visible(originalID)
+                visible(rowPrefix + snapshot.terms[1].id) && !visible(originalID)
             }
             interactions.append(["name": "keyboard search matches a spoken form", "status": "observed"])
+        }
+        if ["longnames", "term-budget", "byte-budget"].contains(fixture) {
+            guard let excluded = snapshot.terms.last,
+                  !vocabulary.includesCompanySpelling(excluded.canonicalSpelling),
+                  vocabulary.companyCoverage.omittedTermCount > 0 else {
+                throw FixtureFailure.assertion("Synthetic term was expected to exceed a local limit")
+            }
+            if fixture != "longnames" {
+                let query = fixture == "term-budget" ? "Fablegrain 279" : "Fablegrain 054"
+                try OwnUI.search(query)
+            }
+            try await OwnUI.wait("read-only source spelling and exclusion both visible") {
+                visible(rowPrefix + excluded.id) && visible(excludedPrefix + excluded.id)
+            }
+            interactions.append(["name": "ineligible source spelling has a read-only reason and resolved coverage", "status": "observed"])
         }
         if fixture == "navigation" {
             for (title, id) in [("Personal vocabulary", "fixture.personal"), ("Replacements", "fixture.replacements"),

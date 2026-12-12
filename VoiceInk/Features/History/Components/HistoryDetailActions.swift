@@ -113,13 +113,11 @@ final class HistoryDetailActions: ObservableObject {
                     transcription.text,
                     configuration: configuration
                 )
-                transcription.enhancedText = result.text
+                transcription.recordEnhancement(result.response)
                 transcription.aiEnhancementModelName =
                     configuration.modelName ?? configuration.provider?.defaultModel
                 transcription.promptName = result.promptName ?? configuration.prompt?.title
                 transcription.enhancementDuration = result.duration
-                transcription.aiRequestSystemMessage = result.systemMessage
-                transcription.aiRequestUserMessage = result.userMessage
                 let didUpdateStats =
                     (try? SessionMetricRecorder.updateAfterReEnhancement(of: transcription, in: modelContext)) ?? false
                 do {
@@ -138,9 +136,11 @@ final class HistoryDetailActions: ObservableObject {
                     return
                 }
                 work = nil
+                let keptOriginal = transcription.enhancedText == nil
                 NotificationManager.shared.showNotification(
-                    title: String(localized: "Re-enhancement successful"),
-                    type: .success,
+                    title: keptOriginal ? String(localized: "Company dictionary changed. Original transcript kept.")
+                                        : String(localized: "Re-enhancement successful"),
+                    type: keptOriginal ? .warning : .success,
                     duration: 1.0
                 )
             } catch {

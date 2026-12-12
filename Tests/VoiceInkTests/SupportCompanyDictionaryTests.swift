@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import XCTest
 @testable import VoiceInk
 
@@ -6,10 +7,30 @@ import XCTest
 final class SupportCompanyDictionaryTests: XCTestCase {
     private actor Feed: CompanyDictionaryTransport {
         var answers: [CompanyDictionaryHTTPResponse] = []
+        private var holdNext = false
+        private var suspended: CheckedContinuation<CompanyDictionaryHTTPResponse, Never>?
+        private var signal: CheckedContinuation<Void, Never>?
+        func hold() { holdNext = true }
+        func waitForRequest() async {
+            if suspended != nil { return }
+            await withCheckedContinuation { signal = $0 }
+        }
+        func release(_ answer: CompanyDictionaryHTTPResponse) {
+            suspended?.resume(returning: answer)
+            suspended = nil
+        }
         private(set) var requests: [CompanyDictionaryRequest] = []
         func queue(_ response: CompanyDictionaryHTTPResponse) { answers.append(response) }
         func send(_ request: CompanyDictionaryRequest) async throws -> CompanyDictionaryHTTPResponse {
             requests.append(request)
+            if holdNext {
+                holdNext = false
+                return await withCheckedContinuation {
+                    suspended = $0
+                    signal?.resume()
+                    signal = nil
+                }
+            }
             guard !answers.isEmpty else { throw CompanyDictionaryTransportError.unavailable }
             return answers.removeFirst()
         }
@@ -21,17 +42,18 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         return url
     }
 
-    private func response(_ spelling: String, version: String = "first", canEdit: Bool = false,
-                          active: Bool = true) throws -> CompanyDictionaryHTTPResponse {
-        let etag = "\"" + version + "-read-active\""
-        let date = "2026-12-10T00:00:00.000Z"
-        let object: [String: Any] = [
-            "schemaVersion": 1, "version": etag, "companyId": CompanyDictionarySnapshot.supportCompanyID,
-            "terms": [["term_id": "10000000-0000-0000-0000-000000000001", "canonical_spelling": spelling,
-                       "spoken_forms": ["sample spelling"], "observed_spoken_forms": ["sample spelling"],
-                       "kind": "product", "meaning": "", "revision": 1, "is_active": active, "updated_at": date]],
-            "canEdit": canEdit, "total": 1, "updated_at": date
-        ]
+    private static func grant(_ label: String) -> String {
+        "fspk_" + String(repeating: "x", count: 32) + label
+    }
+
+    private func response(_ spelling: String, version: String = "first",
+                          metadata: [String: Any] = [:]) throws -> CompanyDictionaryHTTPResponse {
+        let digest = SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
+        let etag = "\"" + digest + "\""
+        var term: [String: Any] = ["canonical_spelling": spelling, "spoken_forms": ["sample spelling"],
+                                   "observed_spoken_forms": ["sample spelling"]]
+        term.merge(metadata) { _, next in next }
+        let object: [String: Any] = ["schemaVersion": 1, "version": etag, "terms": [term], "total": 1]
         return .init(status: 200, headers: ["ETag": etag, "Content-Type": "application/json; charset=utf-8"],
                      body: try JSONSerialization.data(withJSONObject: object))
     }
@@ -39,7 +61,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
     func testAuthenticatedRequestUsesFixedReadRouteAndRevalidatesSameRecordingLease() async throws {
         let feed = Feed(), cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
-        let client = SupportCompanyDictionary(capability: "synthetic-read-only", directory: directory(),
+        let client = SupportCompanyDictionary(capability: Self.grant("synthetic-read-only"), directory: directory(),
                                               transport: feed, publish: service.setDistributionSnapshot)
         let first = try response("ExampleAgent")
         await feed.queue(first)
@@ -51,21 +73,23 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         await client.refresh()
         let requests = await feed.requests
         let request = try XCTUnwrap(requests.last).urlRequest()
-        XCTAssertEqual(request.url?.absoluteString, "https://support.forit.io/api/v1/company-dictionary/managed")
+        XCTAssertEqual(request.url?.absoluteString, "https://support.forit.io/api/product/v1/company-dictionary")
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), etag)
         XCTAssertFalse(request.httpShouldHandleCookies)
         XCTAssertTrue(captured.words.contains("ExampleAgent"))
+        XCTAssertTrue(service.includesCompanySpelling("exampleagent"))
         await feed.queue(try response("NewExample", version: "second"))
         await client.refresh()
         XCTAssertFalse(captured.words.contains("ExampleAgent"))
+        XCTAssertFalse(service.includesCompanySpelling("ExampleAgent"))
         XCTAssertEqual(client.snapshot?.terms.first?.canonicalSpelling, "NewExample")
     }
 
     func testDenialImmediatelyWithdrawsAccessAndErasesOfflineCopy() async throws {
         let directory = directory(), feed = Feed(), cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
-        let client = SupportCompanyDictionary(capability: "synthetic", directory: directory,
+        let client = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: directory,
                                               transport: feed, publish: service.setDistributionSnapshot)
         await feed.queue(try response("SyntheticTerm"))
         await client.refresh()
@@ -75,7 +99,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         XCTAssertEqual(client.state, .unavailable)
         XCTAssertNil(client.snapshot)
         XCTAssertFalse(captured.words.contains("SyntheticTerm"))
-        let restarted = SupportCompanyDictionary(capability: "synthetic", directory: directory, transport: feed)
+        let restarted = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: directory, transport: feed)
         await restarted.refresh()
         XCTAssertNil(restarted.snapshot)
     }
@@ -87,10 +111,10 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             ("second", 600.0, false), ("first", -60.0, false)
         ] {
             let url = directory()
-            let first = SupportCompanyDictionary(capability: "first", directory: url, transport: feed, now: { created })
+            let first = SupportCompanyDictionary(capability: Self.grant("first"), directory: url, transport: feed, now: { created })
             await feed.queue(try response("OfflineExample"))
             await first.refresh()
-            let next = SupportCompanyDictionary(capability: capability, directory: url, transport: feed,
+            let next = SupportCompanyDictionary(capability: Self.grant(capability), directory: url, transport: feed,
                                                 now: { created.addingTimeInterval(elapsed) })
             await next.refresh()
             XCTAssertEqual(next.state, available ? .offline : .unavailable)
@@ -100,25 +124,27 @@ final class SupportCompanyDictionaryTests: XCTestCase {
 
     func testMissingCapabilityCannotUseCacheOrMakeARequest() async throws {
         let url = directory(), feed = Feed()
-        let first = SupportCompanyDictionary(capability: "synthetic", directory: url, transport: feed)
+        let first = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: url, transport: feed)
         await feed.queue(try response("PrivateExample"))
         await first.refresh()
-        let next = SupportCompanyDictionary(capability: nil, directory: url, transport: feed)
-        await next.refresh()
+        for invalid in [nil, "fspk_short", "fsak_" + String(repeating: "x", count: 32)] {
+            let next = SupportCompanyDictionary(capability: invalid, directory: url, transport: feed)
+            await next.refresh()
+            XCTAssertEqual(next.state, .unavailable)
+            XCTAssertNil(next.snapshot)
+        }
         let requests = await feed.requests
         XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(next.state, .unavailable)
-        XCTAssertNil(next.snapshot)
     }
 
     func testPartialEditableInactiveAndConflictingRepresentationsFailClosed() async throws {
         let feed = Feed()
         for invalid in [
-            try response("InvalidExample", canEdit: true), try response("InvalidExample", active: false),
+            try response("InvalidExample", metadata: ["kind": "person"]), try response("InvalidExample", metadata: ["is_active": false]),
             try response("ChangedContent"), CompanyDictionaryHTTPResponse(status: 304, headers: [:], body: Data()),
             .init(status: 200, headers: [:], body: Data("partial".utf8))
         ] {
-            let client = SupportCompanyDictionary(capability: "synthetic", directory: directory(), transport: feed)
+            let client = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: directory(), transport: feed)
             await feed.queue(try response("ValidExample"))
             await client.refresh()
             await feed.queue(invalid)
@@ -126,5 +152,62 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             XCTAssertNil(client.snapshot)
             XCTAssertEqual(client.state, .unavailable)
         }
+    }
+
+    func testOfflinePermitIsConsumedBeforeDenialCanLeaveAnUnwritableCache() async throws {
+        let url = directory(), feed = Feed(), grant = Self.grant("cache")
+        let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+        await feed.queue(try response("TransientExample"))
+        await client.refresh()
+        let file = url.appendingPathComponent("active-publication.plist")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        await feed.hold()
+        let request = Task { await client.refresh() }
+        await feed.waitForRequest()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+        await feed.release(.init(status: 403, headers: [:], body: Data()))
+        await request.value
+        let next = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+        await next.refresh()
+        XCTAssertNil(next.snapshot)
+        XCTAssertEqual(next.state, .unavailable)
+    }
+
+    func testNetworkRecoveryDuringFailingReadQueuesOneImmediateRecheck() async throws {
+        let feed = Feed(), client = SupportCompanyDictionary(capability: Self.grant("network"),
+                                                             directory: directory(), transport: feed)
+        await feed.queue(try response("PriorExample"))
+        await client.refresh()
+        await feed.hold()
+        let first = Task { await client.refresh() }
+        await feed.waitForRequest()
+        await client.networkChanged(isSatisfied: false)
+        XCTAssertEqual(client.state, .offline)
+        await feed.queue(try response("RenewedExample", version: "new"))
+        let recovered = Task { await client.networkChanged(isSatisfied: true) }
+        await Task.yield()
+        await feed.release(.init(status: 503, headers: [:], body: Data()))
+        await first.value
+        await recovered.value
+        let requests = await feed.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(client.state, .ready)
+        XCTAssertEqual(client.snapshot?.terms.first?.canonicalSpelling, "RenewedExample")
+    }
+
+    func testCompactProjectionIdentityAndLimitsAreIndependentOfArrayOrderAndAliases() throws {
+        let first = try JSONDecoder().decode(SupportDictionaryPublication.self, from: response("ReportRoom").body)
+        let other = try JSONDecoder().decode(SupportDictionaryPublication.self, from: response("reportroom",
+            version: "updated", metadata: ["spoken_forms": [], "observed_spoken_forms": []]).body)
+        XCTAssertEqual(first.terms.first?.id, other.terms.first?.id)
+        let tooLong = try JSONDecoder().decode(SupportDictionaryPublication.self,
+                                               from: response(String(repeating: "名", count: 100)).body)
+        XCTAssertFalse(try XCTUnwrap(tooLong.terms.first).supportsLocalSpelling)
+        XCTAssertThrowsError(try JSONDecoder().decode(SupportDictionaryPublication.self,
+            from: response("Example", metadata: ["observed_spoken_forms": ["unregistered"]]).body))
+        let projection = try XCTUnwrap(CompanyVocabularyProjection(publication: first, validUntil: .distantFuture))
+        XCTAssertNil(projection.terms.first?.kind)
     }
 }

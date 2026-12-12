@@ -40,7 +40,7 @@ class CursorPaster {
     @MainActor
     @discardableResult
     static func startPasteAtCursor(_ text: String, sendKey: FinishAndSendKey = .none,
-                                   vocabulary: RecordingVocabulary? = nil,
+                                   vocabulary: RecordingVocabulary? = nil, companyFallback: String? = nil,
                                    shouldCancel: @escaping @Sendable () -> Bool = { false }) -> Task<PasteOutcome, Never> {
         let requestedAt = ProcessInfo.processInfo.systemUptime
         pasteRequestCount += 1
@@ -51,7 +51,7 @@ class CursorPaster {
             await previousPasteTask?.value
             return await performPasteSession(
                 text, sendKey: sendKey, requestedAt: requestedAt, requestNumber: requestNumber,
-                vocabulary: vocabulary, isSessionCancelled: { cancellation.withLock { $0 } || shouldCancel() }
+                vocabulary: vocabulary, companyFallback: companyFallback, isSessionCancelled: { cancellation.withLock { $0 } || shouldCancel() }
             )
         }
 
@@ -74,7 +74,7 @@ class CursorPaster {
     @MainActor
     private static func performPasteSession(
         _ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval, requestNumber: Int,
-        vocabulary: RecordingVocabulary?, isSessionCancelled: @escaping @Sendable () -> Bool
+        vocabulary: RecordingVocabulary?, companyFallback: String?, isSessionCancelled: @escaping @Sendable () -> Bool
     ) async -> (
         outcome: PasteOutcome, clipboardRestoreTask: Task<Void, Never>?
     ) {
@@ -91,6 +91,7 @@ class CursorPaster {
         }
         let originalText = method.usesClipboard ? text : DirectTextTyper.normalizedText(text)
         var textToDeliver = originalText
+        var originalFallback = companyFallback.map { method.usesClipboard ? $0 : DirectTextTyper.normalizedText($0) }
         let smartPunctuation = UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey)
         let pasteboard: NSPasteboard? = method.usesClipboard ? NSPasteboard.general : nil
         if smartPunctuation {
@@ -99,11 +100,13 @@ class CursorPaster {
             if let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                 let snapshot = await textContextReader.read(processID: processID) {
                 let adjusted = SmartPunctuation.adjusted(originalText, context: snapshot.context)
-                if adjusted != originalText {
+                let adjustedFallback = originalFallback.map { SmartPunctuation.adjusted($0, context: snapshot.context) }
+                if adjusted != originalText || adjustedFallback != originalFallback {
                     let current = await textContextReader.read(processID: processID)
                     if NSWorkspace.shared.frontmostApplication?.processIdentifier == processID,
                         PasteTextContextReader.matches(snapshot, current) {
                         textToDeliver = adjusted
+                        originalFallback = adjustedFallback
                     }
                 }
             }
@@ -116,7 +119,7 @@ class CursorPaster {
         func prepared(_ value: String) -> String {
             method == .remoteTyping ? RemoteTextTyper.textForTyping(value) ?? value : value
         }
-        let fallback = prepared(safeText)
+        let fallback = prepared(originalFallback ?? safeText)
         let scoped = prepared(correctedText)
         func allowed(_ value: String) -> Bool {
             !canceled() && (value == fallback || vocabulary?.permitsCompanyCorrection == true)

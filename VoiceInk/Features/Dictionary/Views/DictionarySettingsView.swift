@@ -23,7 +23,7 @@ struct DictionarySettingsView: View {
         VStack(spacing: 0) {
             headerSection
             DictionaryLandingView(selection: $selectedSection) {
-                CompanyDictionaryView(dictionary: companyDictionary)
+                CompanyDictionaryView(dictionary: companyDictionary, vocabulary: .shared)
                     .safeAreaPadding(.bottom, Self.footerHeight)
             } personal: {
                 localContent { VocabularyView() }

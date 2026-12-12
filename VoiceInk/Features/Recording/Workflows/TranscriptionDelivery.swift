@@ -9,6 +9,8 @@ final class TranscriptionDelivery {
     struct Request {
         let transcription: Transcription
         let text: String?
+        let enhancement: EnhancementResponse?
+        var deliveryText: String? { enhancement?.textForDelivery ?? text }
         let vocabulary: RecordingVocabulary
         let output: OutputRuntimeConfiguration
         let responseConfig: EnhancementRuntimeConfiguration?
@@ -54,9 +56,9 @@ final class TranscriptionDelivery {
             return await deliverCustomCommand(request, actions: actions)
         }
 
-        if let text = request.text {
+        if request.text != nil {
             let sendKey = request.sendAfterPaste ? FinishAndSendSettings.selectedKey : request.output.autoSendKey
-            return await paste(text, vocabulary: request.vocabulary, sendKey: sendKey, actions: actions)
+            return await paste(request, sendKey: sendKey, actions: actions)
         } else {
             await actions.dismiss()
             return .finished(nil)
@@ -81,17 +83,19 @@ final class TranscriptionDelivery {
 
         if let responseError = item.responseError {
             await actions.failResponse(String(format: String(localized: "Enhancement failed: %@"), responseError))
-        } else if let text = item.text,
+        } else if let text = item.deliveryText,
             item.responseConfig != nil
         {
-            await actions.showResponse(item.vocabulary.finalizeCompanySpelling(text), item.transcription.aiRequestSystemMessage)
+            // The local Refine system prompt is kept in request history only.
+            let continuationPrompt = item.responseConfig?.provider == .voiceInkRefine ? nil : item.enhancement?.request?.systemMessage
+            await actions.showResponse(item.vocabulary.finalizeCompanySpelling(text), continuationPrompt)
         } else {
             await actions.failResponse(String(localized: "No response was generated."))
         }
     }
 
     private func deliverCustomCommand(_ item: Request, actions: Actions) async -> Completion {
-        guard let text = item.text else {
+        guard let text = item.enhancement?.companyFallback ?? item.deliveryText else {
             notifyCustomCommandFailure(CustomCommandDeliveryError.noTextToDeliver)
             SoundManager.shared.playStopSound()
             await actions.dismiss()
@@ -165,17 +169,20 @@ final class TranscriptionDelivery {
         String(format: "%.3f", duration)
     }
 
-    private func paste(_ text: String, vocabulary: RecordingVocabulary, sendKey: FinishAndSendKey, actions: Actions) async -> Completion {
+    private func paste(_ request: Request, sendKey: FinishAndSendKey, actions: Actions) async -> Completion {
         let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
         actions.setState(.idle)
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
         guard !actions.shouldCancel(), !Task.isCancelled else { return .canceledBeforeDelivery }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .finished(nil) }
-        let pastedText = text + (appendSpace ? " " : "")
+        guard let text = request.deliveryText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .finished(nil)
+        }
+        let suffix = appendSpace ? " " : ""
         let targetApp = Self.frontmostTargetApp()
-        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey, vocabulary: vocabulary,
+        let pasteTask = CursorPaster.startPasteAtCursor(text + suffix, sendKey: sendKey, vocabulary: request.vocabulary,
+                                                       companyFallback: request.enhancement?.companyFallback.map { $0 + suffix },
                                                        shouldCancel: actions.shouldCancel)
         let pasteOutcome = await withTaskCancellationHandler {
             await pasteTask.value

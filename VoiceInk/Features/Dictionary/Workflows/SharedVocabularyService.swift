@@ -14,6 +14,12 @@ final class SharedVocabularyService: ObservableObject {
 
     /// Resolver coverage only. A provider can apply an additional hint budget or
     /// ignore the hints entirely; these counts do not establish engine use.
+    @Published private var publishedCompanySources: Set<String> = []
+    func includesCompanySpelling(_ canonical: String) -> Bool {
+        let current = cache.snapshot
+        return current.permitsCompanyCorrection(at: Date())
+            && current.includedCompanySources.contains(SharedVocabularyResolver.key(canonical))
+    }
     var companyCoverage: CompanyVocabularyCoverage { cache.snapshot.companyCoverage }
     var companyActiveTermCount: Int { companyCoverage.activeTermCount }
     var companyUnsupportedTermCount: Int { companyCoverage.unsupportedTermCount }
@@ -172,14 +178,17 @@ final class SharedVocabularyService: ObservableObject {
 
     /// A successful revalidation of identical Support content extends eligibility for new recordings.
     /// Previously captured recordings keep their original deadline and share withdrawal of the version.
-    func setDistributionSnapshot(_ snapshot: CompanyDictionarySnapshot?, validUntil: Date?) {
-        if let snapshot, let lease = companyProjection?.lease, distributionVersion == snapshot.version {
-            companyProjection = CompanyVocabularyProjection(snapshot: snapshot, validUntil: validUntil, lease: lease)
-            publishSnapshot()
+    func setDistributionSnapshot(_ snapshot: SupportDictionaryPublication?, validUntil: Date?) {
+        let lease: CompanyVocabularyLease
+        if let snapshot, let current = companyProjection?.lease, distributionVersion == snapshot.version {
+            lease = current
         } else {
-            setCompanySnapshot(snapshot, validUntil: validUntil)
-            distributionVersion = snapshot?.version
+            companyProjection?.lease.invalidate()
+            lease = .init()
         }
+        distributionVersion = snapshot?.version
+        companyProjection = CompanyVocabularyProjection(publication: snapshot, validUntil: validUntil, lease: lease)
+        publishSnapshot()
     }
 
     func setSuppressed(_ suppressed: Bool, term: String) throws {
@@ -251,6 +260,7 @@ final class SharedVocabularyService: ObservableObject {
         )
         if cache.snapshot != snapshot { cache.replace(with: snapshot) }
         if omittedCount != snapshot.omittedCount { omittedCount = snapshot.omittedCount }
+        if publishedCompanySources != snapshot.includedCompanySources { publishedCompanySources = snapshot.includedCompanySources }
         let coverage = snapshot.companyCoverage
         if publishedCompanyCoverage != coverage { publishedCompanyCoverage = coverage }
     }

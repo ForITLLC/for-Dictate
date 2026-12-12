@@ -44,9 +44,9 @@ import json, sys
 print(json.dumps({
     "app": "for-Dictate", "commit": sys.argv[1], "platform": "macos", "build": sys.argv[2],
     "channel": "Developer ID notarized DMG", "nativeExecution": False, "upload": False,
-    "requiredEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN"],
+    "requiredEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_COMPANY_DICTIONARY_INPUT_FD"],
     "outerOwner": "published for-dev mini-build.py; existing whole-job slot and Common lifecycle",
-    "tests": 185, "receipt": "build/forit-release/release-evidence.log",
+    "tests": 188, "receipt": "build/forit-release/release-evidence.log",
     "executionRequires": "reviewed common publication and current host capacity; no execution authorized by this plan"
 }, indent=2))
 PY

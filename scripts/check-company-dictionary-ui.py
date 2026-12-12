@@ -15,7 +15,7 @@ import time
 import zipfile
 
 COMMON_REVISION = "e914760c390c7cc7cb407741229514ae1d4eec1e"
-FIXTURES = ("full", "loading", "unavailable", "offline", "empty", "search", "longnames", "updated", "withdrawn", "navigation")
+FIXTURES = ("full", "loading", "unavailable", "offline", "empty", "search", "observed-search", "longnames", "term-budget", "byte-budget", "updated", "withdrawn", "navigation")
 SOURCES = (
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabulary.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",

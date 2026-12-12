@@ -133,7 +133,6 @@ class AudioTranscriptionService: ObservableObject {
                         text: vocabulary.finalizeCompanySpelling(originalText),
                         rawText: modelOutput,
                         duration: duration,
-                        enhancedText: vocabulary.finalizeCompanySpelling(enhancementResult.text),
                         audioFileURL: permanentURLString,
                         transcriptionModelName: model.displayName,
                         aiEnhancementModelName: enhancementConfiguration.modelName
@@ -142,12 +141,11 @@ class AudioTranscriptionService: ObservableObject {
                             ?? enhancementConfiguration.prompt?.title,
                         transcriptionDuration: transcriptionDuration,
                         enhancementDuration: enhancementResult.duration,
-                        aiRequestSystemMessage: enhancementResult.systemMessage,
-                        aiRequestUserMessage: enhancementResult.userMessage,
                         modeName: modeName,
                         modeEmoji: modeEmoji,
                         transcriptionStatus: .completed
                     )
+                    newTranscription.recordEnhancement(enhancementResult.response, correcting: vocabulary.finalizeCompanySpelling)
                     modelContext.insert(newTranscription)
                     do {
                         try modelContext.save()

@@ -714,7 +714,7 @@ class AIService: ObservableObject {
         transcript: String,
         vocabulary: RecordingVocabulary,
         modelName: String?
-    ) async throws -> String {
+    ) async throws -> (String, PreparedEnhancementRequest) {
         let service = VoiceInkRefineService.service(named: VoiceInkRefineService.resolvedModelName(modelName))
             ?? VoiceInkRefineService.mini
         return try await service.enhance(transcript: transcript, vocabulary: vocabulary)

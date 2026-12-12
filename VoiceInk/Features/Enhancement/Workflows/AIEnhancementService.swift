@@ -5,11 +5,9 @@ import SwiftData
 import os
 
 struct AIEnhancementResult: Sendable {
-    let text: String
+    let response: EnhancementResponse
     let duration: TimeInterval
     let promptName: String?
-    let systemMessage: String?
-    let userMessage: String?
 }
 
 @MainActor
@@ -106,19 +104,17 @@ class AIEnhancementService: ObservableObject {
 
     /// The data: the custom vocabulary, a tagged box for each context the prompt refers to, then the transcript.
     /// Vocabulary goes first because it rarely changes, so providers can reuse it between requests.
-    private func getUserMessage(
+    private func contextAndTranscript(
         text: String,
         prompt: CustomPrompt,
-        contextSnapshot: RecordingContextSnapshot?,
-        vocabulary: RecordingVocabulary
+        contextSnapshot: RecordingContextSnapshot?
     ) -> String {
         var context: [PromptVariable: String] = [:]
         context[.selectedText] = contextSnapshot?.selectedText
         context[.clipboard] = contextSnapshot?.clipboardText
         context[.screen] = contextSnapshot?.screenText
 
-        let boxes = PromptVariable.userMessage(transcript: text, referencing: prompt.variables, context: context)
-        return vocabulary.enhancementUserMessage(boxes)
+        return PromptVariable.userMessage(transcript: text, referencing: prompt.variables, context: context)
     }
 
     private func makeRequest(
@@ -126,7 +122,7 @@ class AIEnhancementService: ObservableObject {
         configuration: EnhancementRuntimeConfiguration,
         contextSnapshot: RecordingContextSnapshot?,
         vocabulary: RecordingVocabulary
-    ) async throws -> (text: String, systemMessage: String?, userMessage: String?) {
+    ) async throws -> EnhancementResponse {
         guard isConfigured(for: configuration) else {
             throw EnhancementError.notConfigured
         }
@@ -136,12 +132,12 @@ class AIEnhancementService: ObservableObject {
         }
 
         guard !text.isEmpty else {
-            return ("", nil, nil)
+            return EnhancementResponse(request: nil, originalText: text, providerText: "")
         }
 
         if provider == .voiceInkRefine {
             do {
-                let result = try await aiService.enhanceWithVoiceInkRefine(
+                let (result, request) = try await aiService.enhanceWithVoiceInkRefine(
                     transcript: text,
                     vocabulary: vocabulary,
                     modelName: configuration.modelName
@@ -152,11 +148,7 @@ class AIEnhancementService: ObservableObject {
                 guard !filteredResult.isEmpty else {
                     throw EnhancementError.enhancementFailed
                 }
-                return (
-                    filteredResult,
-                    nil,
-                    text
-                )
+                return EnhancementResponse(request: request, originalText: text, providerText: filteredResult)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -173,24 +165,22 @@ class AIEnhancementService: ObservableObject {
         }
 
         let modelName = configuration.modelName ?? provider.defaultModel
-        let formattedText = getUserMessage(
-            text: text,
-            prompt: prompt,
-            contextSnapshot: contextSnapshot,
-            vocabulary: vocabulary
-        )
-        let systemMessage = prompt.systemText
-
+        let boxes = contextAndTranscript(text: text, prompt: prompt, contextSnapshot: contextSnapshot)
+        let retryOnTimeout = EnhancementRequestSettings.retryOnTimeout
         do {
-            let completion = try await aiService.performChatCompletion(
-                provider: provider,
-                modelName: modelName,
-                messages: [.user(formattedText)],
-                systemPrompt: systemMessage,
-                localUserPrompt: formattedText,
-                timeout: requestTimeout,
-                retryOnTimeout: EnhancementRequestSettings.retryOnTimeout
-            )
+            let (completion, request) = try await vocabulary.sendChatRequest(
+                instructions: prompt.systemText, contextAndTranscript: boxes,
+                retryAfter: { error in
+                    guard provider == .ollama, retryOnTimeout, case LocalAIError.timeout = error else { return false }
+                    return true
+                }
+            ) { request in
+                try await self.aiService.performChatCompletion(
+                    provider: provider, modelName: modelName, messages: [.user(request.userMessage)],
+                    systemPrompt: request.systemMessage, localUserPrompt: request.userMessage, timeout: self.requestTimeout,
+                    retryOnTimeout: provider != .ollama && retryOnTimeout
+                )
+            }
             if let openRouterCompletion = completion.openRouterCompletion {
                 let routedProvider = openRouterCompletion.provider ?? "unknown"
                 let routingAttempt = openRouterCompletion.metadata?.attempt ?? 0
@@ -205,11 +195,7 @@ class AIEnhancementService: ObservableObject {
             guard provider == .ollama || provider == .localCLI || !filteredResult.isEmpty else {
                 throw EnhancementError.enhancementFailed
             }
-            return (
-                filteredResult,
-                systemMessage,
-                formattedText
-            )
+            return EnhancementResponse(request: request, originalText: text, providerText: filteredResult)
         } catch let error as LLMKitError {
             throw mapLLMKitError(error)
         } catch let error as LocalAIError {
@@ -266,20 +252,14 @@ class AIEnhancementService: ObservableObject {
         let promptName = configuration.prompt?.title
 
         do {
-            let requestResult = try await makeRequest(
-                text: text,
-                configuration: configuration,
-                contextSnapshot: contextSnapshot,
-                vocabulary: preparedVocabulary
-            )
+            let response = try await makeRequest(text: text, configuration: configuration, contextSnapshot: contextSnapshot,
+                                                 vocabulary: preparedVocabulary)
             let endTime = Date()
             let duration = endTime.timeIntervalSince(startTime)
             return AIEnhancementResult(
-                text: requestResult.text,
+                response: response,
                 duration: duration,
-                promptName: promptName,
-                systemMessage: requestResult.systemMessage,
-                userMessage: requestResult.userMessage
+                promptName: promptName
             )
         } catch {
             let errorDescription = EnhancementFailureFormatter.description(for: error)

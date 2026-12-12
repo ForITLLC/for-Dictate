@@ -95,6 +95,7 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
             activeTermCount: 5, unsupportedTermCount: 0, eligibleTermCount: 1, includedTermCount: 1
         ))
         XCTAssertEqual(snapshot.companyCoverage.choiceOrCollisionExcludedTermCount, 4)
+        XCTAssertEqual(snapshot.includedCompanySources, ["zeta"])
         XCTAssertEqual(choices.overrides, ["product": "Personal", "source": "Azure"])
         XCTAssertEqual(catalog.terms, ["Hidden", "Last", "Source"])
     }
@@ -187,6 +188,7 @@ final class CompanyVocabularyProjectionTests: XCTestCase {
         XCTAssertEqual(snapshot.companyCoverage.eligibleTermCount, spellings.count)
         XCTAssertEqual(snapshot.companyCoverage.includedTermCount, snapshot.words.count)
         XCTAssertEqual(snapshot.companyCoverage.budgetOmittedTermCount, spellings.count - snapshot.words.count)
+        XCTAssertEqual(snapshot.includedCompanySources, Set(snapshot.words.map(SharedVocabularyResolver.key)))
         XCTAssertNil(snapshot.whisperPrompt(preserving: nil), "Company-only words stay in local correction.")
     }
 

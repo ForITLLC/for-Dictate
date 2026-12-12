@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Support's complete schema-1 response, separate from the local recognition catalog.
 /// Decoding validates the server DTO without projecting, persisting or fetching it.
@@ -85,6 +86,78 @@ struct CompanyDictionarySnapshot: Decodable, Equatable, Sendable {
             observedSpokenForms = spokenForms.filter { observedKeys.contains(CompanyDictionaryValidation.normalized($0)) }
             guard observedSpokenForms.count == observed.count else { throw CompanyDictionaryValidation.invalid(decoder) }
         }
+    }
+}
+
+/// The product route deliberately publishes only spellings. It has no per-person IDs,
+/// categories or annotations. Never synthesize access or matcher rights from their absence.
+struct SupportDictionaryPublication: Decodable, Equatable, Sendable {
+    let version: String
+    let terms: [Term]
+    let total: Int
+    private enum Fields: String, CodingKey, CaseIterable { case schemaVersion, version, terms, total }
+
+    struct Term: Decodable, Equatable, Sendable {
+        let id: String
+        let canonicalSpelling: String
+        let spokenForms: [String]
+        let observedSpokenForms: [String]
+
+        private enum Fields: String, CodingKey, CaseIterable {
+            case canonicalSpelling = "canonical_spelling", spokenForms = "spoken_forms"
+            case observedSpokenForms = "observed_spoken_forms"
+        }
+
+        init(from decoder: Decoder) throws {
+            try SupportDictionaryPublication.checkKeys(decoder, Fields.self)
+            let values = try decoder.container(keyedBy: Fields.self)
+            canonicalSpelling = try values.decode(String.self, forKey: .canonicalSpelling)
+            spokenForms = try values.decode([String].self, forKey: .spokenForms)
+            let observed = try values.decode([String].self, forKey: .observedSpokenForms)
+            let keys = spokenForms.map(CompanyDictionaryValidation.normalized)
+            let measured = Set(observed.map(CompanyDictionaryValidation.normalized))
+            guard CompanyDictionaryValidation.text(canonicalSpelling, limit: 100), spokenForms.count <= 12,
+                  spokenForms.allSatisfy({ CompanyDictionaryValidation.text($0, limit: 100) }),
+                  observed.allSatisfy({ CompanyDictionaryValidation.text($0, limit: 100) }),
+                  Set(keys).count == keys.count, measured.count == observed.count,
+                  measured.isSubset(of: Set(keys)) else { throw CompanyDictionaryValidation.invalid(decoder) }
+            observedSpokenForms = zip(spokenForms, keys).compactMap { measured.contains($1) ? $0 : nil }
+            let normalized = CompanyDictionaryValidation.normalized(canonicalSpelling)
+            id = SHA256.hash(data: Data(normalized.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        try Self.checkKeys(decoder, Fields.self)
+        let values = try decoder.container(keyedBy: Fields.self)
+        let schema = try values.decode(Int.self, forKey: .schemaVersion)
+        version = try values.decode(String.self, forKey: .version)
+        total = try values.decode(Int.self, forKey: .total)
+        guard schema == 1, (0...1000).contains(total), Self.validVersion(version) else {
+            throw CompanyDictionaryValidation.invalid(decoder)
+        }
+        terms = try values.decode([Term].self, forKey: .terms)
+        guard terms.count == total, Set(terms.map(\.id)).count == total else {
+            throw CompanyDictionaryValidation.invalid(decoder)
+        }
+    }
+
+    private static func validVersion(_ version: String) -> Bool {
+        let bytes = version.utf8
+        return bytes.count == 66 && bytes.first == 34 && bytes.last == 34 &&
+            bytes.dropFirst().dropLast().allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private struct FieldName: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    private static func checkKeys<Key: CodingKey & CaseIterable>(_ decoder: Decoder, _: Key.Type) throws {
+        let keys = try decoder.container(keyedBy: FieldName.self).allKeys.map(\.stringValue)
+        guard Set(keys) == Set(Key.allCases.map(\.stringValue)) else { throw CompanyDictionaryValidation.invalid(decoder) }
     }
 }
 
