@@ -57,6 +57,12 @@ struct RecordingVocabulary: Sendable {
     /// Speech providers and the personal phonetic matcher receive personal/local and screen terms.
     var terms: [String] { includingScreenNames(savedSnapshot.providerWords) }
 
+    /// An external executable can receive enhanced text, but its provider request
+    /// must be independent of the company grant and any later withdrawal.
+    var customCommandVocabulary: RecordingVocabulary {
+        RecordingVocabulary(savedTerms: terms)
+    }
+
     /// Resolved spellings for enhancement and local correction, subject to the captured company lease.
     var localCorrectionTerms: [String] { includingScreenNames(savedSnapshot.words(at: now())) }
 

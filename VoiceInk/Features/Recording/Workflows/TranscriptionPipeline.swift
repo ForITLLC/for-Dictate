@@ -259,7 +259,8 @@ class TranscriptionPipeline {
                             textForAI,
                             configuration: resolvedEnhancementConfiguration,
                             contextSnapshot: contextSnapshot,
-                            vocabulary: vocabulary
+                            vocabulary: resolvedOutputConfiguration.outputMode == .customCommand
+                                ? vocabulary.customCommandVocabulary : vocabulary
                         )
                         enhancement = enhancementResult.response
                         transcription.promptName =

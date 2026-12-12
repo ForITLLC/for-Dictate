@@ -1,5 +1,6 @@
 import Combine
 import CryptoKit
+import Darwin
 import Foundation
 import Network
 
@@ -147,11 +148,21 @@ final class SupportCompanyDictionary: ObservableObject {
                 install(loaded, entry: entry, state: .offline)
             }
         }
-        if let cached, !isCurrent(cached) { await discard() }
+        await expireIfNeeded()
         if reachable == false { await markOffline(); return }
         do {
-            let response = try await transport.send(.init(endpoint: .distribution, credential: capability,
-                                                          etag: cached?.version))
+            let validator = cached?.version
+            var response = try await transport.send(.init(endpoint: .distribution, credential: capability,
+                                                         etag: validator))
+            // Expiry can withdraw the body while revalidation is in flight. A 304
+            // cannot restore that lease. Fetch a new body once, without a validator.
+            if response.status == 304, let validator, response.body.isEmpty,
+               response.header("ETag") == validator, cached.map(isCurrent) != true {
+                await discard()
+                guard reachable != false else { return }
+                response = try await transport.send(.init(endpoint: .distribution, credential: capability,
+                                                          etag: nil))
+            }
             switch response.status {
             case 200:
                 guard response.header("Content-Type")?.split(separator: ";").first?
@@ -166,7 +177,7 @@ final class SupportCompanyDictionary: ObservableObject {
                 resetBackoff()
                 await disk.save(entry)
             case 304:
-                guard var entry = cached, let snapshot, response.body.isEmpty,
+                guard var entry = cached, isCurrent(entry), let snapshot, response.body.isEmpty,
                       response.header("ETag") == entry.version else { await discard(); return }
                 entry.checkedAt = now()
                 install(snapshot, entry: entry, state: reachable == false ? .offline : .ready)
@@ -211,9 +222,13 @@ final class SupportCompanyDictionary: ObservableObject {
         let wait = max(0, min(Self.offlineLifetime, deadline.timeIntervalSince(now())))
         expiryTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) } catch { return }
-            guard let self, let cached = self.cached, !self.isCurrent(cached) else { return }
-            await self.discard()
+            await self?.expireIfNeeded()
         }
+    }
+
+    func expireIfNeeded() async {
+        guard let cached, !isCurrent(cached) else { return }
+        await discard()
     }
 
     private func markOffline() async {
@@ -293,16 +308,20 @@ private actor DistributionCache {
     }
 
     func take() throws -> Entry? {
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         let entry = load()
-        do {
-            try FileManager.default.removeItem(at: file)
-        } catch {
-            // A read-only directory must never admit an authorization probe while
-            // an older positive entry is still eligible to be restored on restart.
-            try Data().write(to: file, options: .atomic)
-        }
+        try invalidate()
         return entry
+    }
+
+    private func invalidate() throws {
+        // A failed lookup (e.g. EACCES) is not proof of absence. Never probe
+        // the server while a prior offline permit might survive a denial.
+        try file.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw CocoaError(.fileWriteInvalidFileName) }
+            if Darwin.unlink(path) != 0 && errno != ENOENT {
+                try Data().write(to: file, options: .atomic)
+            }
+        }
     }
 
     private func load() -> Entry? {
@@ -334,10 +353,6 @@ private actor DistributionCache {
     }
 
     func clear() {
-        // Atomic tombstone is a fallback if unlink fails on a writable existing file.
-        if FileManager.default.fileExists(atPath: file.path) {
-            do { try FileManager.default.removeItem(at: file) }
-            catch { try? Data().write(to: file, options: .atomic) }
-        }
+        try? invalidate()
     }
 }

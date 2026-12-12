@@ -1,5 +1,5 @@
 {
-  "expectedTestCount": 188,
+  "expectedTestCount": 192,
   "sources": [
     "VoiceInk/Features/History/Models/HistorySuccessPolicy.swift",
     "VoiceInk/Features/History/Integrations/TinycastHistorySnapshot.swift",

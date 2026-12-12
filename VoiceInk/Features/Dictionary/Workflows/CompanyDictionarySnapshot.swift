@@ -142,6 +142,21 @@ struct SupportDictionaryPublication: Decodable, Equatable, Sendable {
         }
     }
 
+    func matchingTerms(_ search: String) -> [Term] {
+        terms.filter { term in
+            search.isEmpty || ([term.canonicalSpelling] + term.spokenForms + term.observedSpokenForms)
+                .contains { $0.localizedCaseInsensitiveContains(search) }
+        }.sorted {
+            if !search.isEmpty {
+                let leftExact = $0.canonicalSpelling.localizedCaseInsensitiveCompare(search) == .orderedSame
+                let rightExact = $1.canonicalSpelling.localizedCaseInsensitiveCompare(search) == .orderedSame
+                if leftExact != rightExact { return leftExact }
+            }
+            let order = $0.canonicalSpelling.localizedStandardCompare($1.canonicalSpelling)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
     private static func validVersion(_ version: String) -> Bool {
         let bytes = version.utf8
         return bytes.count == 66 && bytes.first == 34 && bytes.last == 34 &&

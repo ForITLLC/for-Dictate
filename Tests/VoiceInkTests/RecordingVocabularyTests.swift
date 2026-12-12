@@ -309,6 +309,28 @@ final class RecordingVocabularyTests: XCTestCase {
         }
     }
 
+    func testCustomCommandKeepsPersonalEnhancementAcrossCompanyWithdrawal() throws {
+        let cache = SharedVocabularyCache()
+        let service = SharedVocabularyService(cache: cache)
+        service.setCompanySnapshot(try company("Company Only"), validUntil: .distantFuture)
+        let captured = RecordingVocabulary(savedSnapshot: cache.snapshot, screenNames: ["Screen Name"])
+        XCTAssertTrue(captured.localCorrectionTerms.contains("Company Only"))
+        let command = captured.customCommandVocabulary
+        XCTAssertEqual(command.localCorrectionTerms, captured.terms)
+        let original = "please send the draft", edited = "Please send the draft."
+        let requests = [command.refineRequest(instructions: "edit", transcript: original),
+                        command.chatRequest(instructions: "edit", contextAndTranscript: original)]
+        let responses = requests.map { EnhancementResponse(request: $0, originalText: original, providerText: edited) }
+        for request in requests {
+            let prompt = request.systemMessage + request.userMessage
+            XCTAssertTrue(prompt.contains("Screen Name"))
+            XCTAssertFalse(prompt.contains("Company Only"))
+        }
+        XCTAssertTrue(responses.allSatisfy { $0.companyFallback == nil && $0.textForDelivery == edited })
+        service.setCompanySnapshot(nil, validUntil: nil)
+        XCTAssertTrue(responses.allSatisfy { $0.companyFallback == nil && $0.textForDelivery == edited })
+    }
+
     func testSignOutPublicationRevokesCapturedRecordingAndPrompt() async throws {
         let cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)

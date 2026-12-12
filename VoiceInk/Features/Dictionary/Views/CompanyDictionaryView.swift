@@ -6,16 +6,6 @@ struct CompanyDictionaryView: View {
     @ObservedObject var vocabulary: SharedVocabularyService
     @State private var search = ""
 
-    private var matches: [SupportDictionaryPublication.Term] {
-        (dictionary.snapshot?.terms ?? []).filter { term in
-            search.isEmpty || ([term.canonicalSpelling] + term.spokenForms + term.observedSpokenForms)
-                .contains { $0.localizedCaseInsensitiveContains(search) }
-        }.sorted {
-            let order = $0.canonicalSpelling.localizedStandardCompare($1.canonicalSpelling)
-            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-        }
-    }
-
     var body: some View {
         Form {
             Section {
@@ -43,11 +33,11 @@ struct CompanyDictionaryView: View {
                         TextField("Search spellings and spoken forms", text: $search)
                             .accessibilityLabel("Search company terms")
                             .accessibilityIdentifier("dictate.companyDictionary.search")
-                        let terms = matches
+                        let terms = snapshot.matchingTerms(search)
                         if terms.isEmpty {
                             Text("No matching company terms.")
                         }
-                        ForEach(terms.prefix(100), id: \.id) { term in
+                        ForEach(terms, id: \.id) { term in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(term.canonicalSpelling)
                                     .font(.body.weight(.medium))
@@ -69,10 +59,6 @@ struct CompanyDictionaryView: View {
                             }
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if terms.count > 100 {
-                            Text("Showing the first 100 matches. Search to find any company term.")
-                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 } header: {

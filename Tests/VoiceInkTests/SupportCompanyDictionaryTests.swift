@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 import XCTest
 @testable import VoiceInk
 
@@ -154,6 +155,65 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         }
     }
 
+    func testInaccessiblePermitBlocksProbeUntilItCanBeConsumed() async throws {
+        let url = directory(), feed = Feed(), grant = Self.grant("lookup")
+        let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+        await feed.queue(try response("PriorExample"))
+        await client.refresh()
+        XCTAssertEqual(client.state, .ready)
+        await feed.queue(.init(status: 403, headers: [:], body: Data()))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+        await client.refresh()
+        let blocked = await feed.requests
+        XCTAssertEqual(blocked.count, 1)
+        XCTAssertNil(client.snapshot)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        await client.refresh()
+        let denied = await feed.requests
+        XCTAssertEqual(denied.count, 2)
+        XCTAssertNil(client.snapshot)
+        let next = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+        await next.refresh()
+        XCTAssertNil(next.snapshot)
+    }
+
+    func testExpiryDuringRevalidationRetriesOnceWithoutRevivingTheRecording() async throws {
+        for succeeds in [true, false] {
+            let clock = OSAllocatedUnfairLock(initialState: Date())
+            let feed = Feed(), cache = SharedVocabularyCache()
+            let service = SharedVocabularyService(cache: cache)
+            let client = SupportCompanyDictionary(capability: Self.grant("expiry"), directory: directory(),
+                transport: feed, now: { clock.withLock { $0 } }, publish: service.setDistributionSnapshot)
+            let body = try response("LeaseExample")
+            await feed.queue(body)
+            await client.refresh()
+            let captured = cache.snapshot
+            XCTAssertTrue(captured.words.contains("LeaseExample"))
+            let etag = try XCTUnwrap(client.snapshot?.version)
+            let unchanged = CompanyDictionaryHTTPResponse(status: 304, headers: ["ETag": etag], body: Data())
+            await feed.hold()
+            let pending = Task { await client.refresh() }
+            await feed.waitForRequest()
+            let lifetime = SupportCompanyDictionary.offlineLifetime
+            clock.withLock { $0.addTimeInterval(lifetime) }
+            if succeeds {
+                // Simulate the expiry timer firing before the network callback.
+                await client.expireIfNeeded()
+                XCTAssertNil(client.snapshot)
+                XCTAssertFalse(captured.words.contains("LeaseExample"))
+            }
+            await feed.queue(succeeds ? body : unchanged)
+            await feed.release(unchanged)
+            await pending.value
+            let requests = await feed.requests
+            XCTAssertEqual(requests.map(\.etag), [nil, etag, nil])
+            XCTAssertEqual(client.state, succeeds ? .ready : .unavailable)
+            XCTAssertEqual(cache.snapshot.words.contains("LeaseExample"), succeeds)
+            XCTAssertFalse(captured.words.contains("LeaseExample"))
+        }
+    }
+
     func testOfflinePermitIsConsumedBeforeDenialCanLeaveAnUnwritableCache() async throws {
         let url = directory(), feed = Feed(), grant = Self.grant("cache")
         let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
@@ -195,6 +255,21 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         XCTAssertEqual(requests.count, 3)
         XCTAssertEqual(client.state, .ready)
         XCTAssertEqual(client.snapshot?.terms.first?.canonicalSpelling, "RenewedExample")
+    }
+
+    func testCompanySearchKeepsAllMatchesAndPrioritizesTheExactSpelling() throws {
+        let base = try response("Zeno")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: base.body) as? [String: Any])
+        let names = (0..<100).map { "A\($0) Zeno" } + ["Zeno"]
+        object["total"] = names.count
+        object["terms"] = names.map { name -> [String: Any] in
+            ["canonical_spelling": name, "spoken_forms": [String](), "observed_spoken_forms": [String]()]
+        }
+        let publication = try JSONDecoder().decode(SupportDictionaryPublication.self,
+                                                    from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(publication.matchingTerms("").last?.canonicalSpelling, "Zeno")
+        XCTAssertEqual(publication.matchingTerms("zen").count, 101)
+        XCTAssertEqual(publication.matchingTerms("zeno").first?.canonicalSpelling, "Zeno")
     }
 
     func testCompactProjectionIdentityAndLimitsAreIndependentOfArrayOrderAndAliases() throws {
