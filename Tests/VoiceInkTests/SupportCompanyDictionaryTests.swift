@@ -66,8 +66,11 @@ final class SupportCompanyDictionaryTests: XCTestCase {
     func testAuthenticatedRequestUsesFixedReadRouteAndRevalidatesSameRecordingLease() async throws {
         let feed = Feed(), cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
+        let originalDate = Date().addingTimeInterval(-60)
+        let clock = OSAllocatedUnfairLock(initialState: originalDate)
         let client = SupportCompanyDictionary(capability: Self.grant("synthetic-read-only"), directory: directory(),
-                                              transport: feed, publish: service.setDistributionSnapshot)
+                                              transport: feed, now: { clock.withLock { $0 } },
+                                              publish: service.setDistributionSnapshot)
         let first = try response("ExampleAgent")
         await feed.queue(first)
         await client.refresh()
@@ -79,6 +82,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         XCTAssertTrue(window.permits(almostExpired, instant: start))
         XCTAssertFalse(window.permits(checked.addingTimeInterval(60), instant: start.advanced(by: .seconds(1))))
         let etag = try XCTUnwrap(client.snapshot?.version)
+        clock.withLock { $0.addTimeInterval(30) }
         await feed.queue(.init(status: 304, headers: ["ETag": etag], body: Data()))
         await client.refresh()
         let requests = await feed.requests
@@ -89,8 +93,14 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         XCTAssertFalse(request.httpShouldHandleCookies)
         XCTAssertTrue(captured.words.contains("ExampleAgent"))
         XCTAssertTrue(service.includesCompanySpelling("exampleagent"))
+        let boundary = originalDate.addingTimeInterval(PublicationValidity.lifetime)
+        XCTAssertFalse(captured.words(at: boundary).contains("ExampleAgent"))
+        XCTAssertFalse(captured.words.contains("ExampleAgent"))
+        let renewed = cache.snapshot
+        XCTAssertTrue(renewed.words(at: boundary).contains("ExampleAgent"))
         await feed.queue(try response("NewExample", version: "second"))
         await client.refresh()
+        XCTAssertFalse(renewed.words.contains("ExampleAgent"))
         XCTAssertFalse(captured.words.contains("ExampleAgent"))
         XCTAssertFalse(service.includesCompanySpelling("ExampleAgent"))
         XCTAssertEqual(client.snapshot?.terms.first?.canonicalSpelling, "NewExample")
@@ -151,6 +161,15 @@ final class SupportCompanyDictionaryTests: XCTestCase {
 
     func testRestartRequiresSameBootAndBothClocksWithinAllowance() async throws {
         let session = UUID(), created = Date(), grant = Self.grant("boot")
+        let sample = ContinuousClock().now
+        let wall = created.addingTimeInterval(2 * 3600)
+        let restored = PublicationValidity(checkedAt: created, now: wall, elapsed: 23 * 3600, instant: sample)
+        XCTAssertTrue(restored.permits(wall, instant: sample.advanced(by: .seconds(3599))))
+        XCTAssertFalse(restored.permits(wall, instant: sample.advanced(by: .seconds(3600))))
+        // A suspended restore with one minute left may no longer publish two minutes later.
+        let delayed = PublicationValidity(checkedAt: created, now: wall, elapsed: PublicationValidity.lifetime - 60,
+                                          instant: sample)
+        XCTAssertFalse(delayed.permits(wall.addingTimeInterval(120), instant: sample.advanced(by: .seconds(120))))
         let original = SupportBootTime(session: session, seconds: 100)
         let cases: [(SupportBootTime?, Bool)] = [
             (.init(session: session, seconds: 100 + 25 * 3600), false),
@@ -179,7 +198,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
     }
 
     func testObservedClockWithdrawalCannotReverseWhenTimeReturns() async throws {
-        for offset in [-60.0, SupportCompanyDictionary.offlineLifetime + 60] {
+        for offset in [-60.0, SupportCompanyDictionary.offlineLifetime, SupportCompanyDictionary.offlineLifetime + 60] {
             let clock = OSAllocatedUnfairLock(initialState: Date())
             let feed = Feed(), cache = SharedVocabularyCache()
             let service = SharedVocabularyService(cache: cache)

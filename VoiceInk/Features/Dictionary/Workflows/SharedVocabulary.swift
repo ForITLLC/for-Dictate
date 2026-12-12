@@ -205,9 +205,11 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
     }
 
     func permitsCompanyCorrection(at date: Date) -> Bool {
-        guard let companyValidUntil else { return false }
-        return companyValidUntil.timeIntervalSinceReferenceDate.isFinite && date < companyValidUntil
-            && validity?.permits(date) != false && companyLease?.isValid == true
+        // Consult the recording's own window even at the upper bound. Once an
+        // expiry is observed, moving the wall clock back must not revive it.
+        guard validity?.permits(date) != false, let companyValidUntil else { return false }
+        return companyValidUntil.timeIntervalSinceReferenceDate.isFinite
+            && date < companyValidUntil && companyLease?.isValid == true
     }
 
     func companyRules(at date: Date) -> CompanySpellingRules {

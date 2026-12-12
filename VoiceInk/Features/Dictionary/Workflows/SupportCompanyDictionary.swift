@@ -194,10 +194,18 @@ final class SupportCompanyDictionary: ObservableObject {
         catch { await discard(); return }
         if !didRestore {
             didRestore = true
-            if let entry = previous, entry.binding == binding, isCurrent(entry),
+            // Count time spent decoding or suspended after sampling either clock.
+            let instant = ContinuousClock().now
+            let sampledAt = now()
+            if let entry = previous, entry.binding == binding,
                let elapsed = entry.bootTime?.elapsed(to: bootTime()), elapsed < Self.offlineLifetime,
+               sampledAt >= entry.checkedAt, sampledAt.timeIntervalSince(entry.checkedAt) < Self.offlineLifetime,
                let loaded = try? decode(entry.body), loaded.version == entry.version {
-                install(loaded, entry: entry, state: .offline, elapsed: elapsed)
+                let window = PublicationValidity(checkedAt: entry.checkedAt, now: sampledAt,
+                                                 elapsed: elapsed, instant: instant)
+                if window.permits(now()) {
+                    install(loaded, entry: entry, state: .offline, window: window)
+                }
             }
         }
         await expireIfNeeded()
@@ -207,16 +215,34 @@ final class SupportCompanyDictionary: ObservableObject {
             let validator = cached?.version
             var response = try await transport.send(.init(endpoint: .distribution, credential: capability,
                                                          etag: validator))
-            // Expiry can withdraw the body while revalidation is in flight. A 304
-            // cannot restore that lease. Fetch a new body once, without a validator.
-            if response.status == 304, let validator, response.body.isEmpty,
-               response.header("ETag") == validator, cached.map(isCurrent) != true {
+            guard await disk.ownsDirectory() else { withdraw(); return }
+            if response.status == 304 {
+                guard let validator, response.body.isEmpty, response.header("ETag") == validator else {
+                    await discard()
+                    return
+                }
+                // Decide once after ownership validation, with no suspension
+                // between testing the old window and installing the new one.
+                let instant = ContinuousClock().now
+                let checkedAt = now()
+                if var entry = cached, let snapshot, entry.version == validator,
+                   validity?.permits(checkedAt, instant: instant) == true {
+                    entry.checkedAt = checkedAt
+                    entry.bootTime = bootTime()
+                    let window = PublicationValidity(checkedAt: checkedAt, now: checkedAt, instant: instant)
+                    install(snapshot, entry: entry, state: reachable == false ? .offline : .ready, window: window)
+                    resetBackoff()
+                    if !(await disk.save(entry)) { withdraw() }
+                    return
+                }
+                // The matching body expired in flight. Only a fresh 200 can
+                // restore access. Another 304 goes to the rejection path below.
                 await discard()
                 guard reachable != false, await disk.ownsDirectory() else { return }
                 response = try await transport.send(.init(endpoint: .distribution, credential: capability,
                                                           etag: nil))
+                guard await disk.ownsDirectory() else { withdraw(); return }
             }
-            guard await disk.ownsDirectory() else { withdraw(); return }
             switch response.status {
             case 200:
                 guard response.header("Content-Type")?.split(separator: ";").first?
@@ -225,17 +251,12 @@ final class SupportCompanyDictionary: ObservableObject {
                       response.header("ETag") == loaded.version,
                       snapshot?.version != loaded.version || snapshot == loaded
                 else { await discard(); return }
+                let instant = ContinuousClock().now
+                let checkedAt = now()
                 let entry = DistributionCache.Entry(binding: binding, version: loaded.version,
-                                                     checkedAt: now(), bootTime: bootTime(), body: response.body)
-                install(loaded, entry: entry, state: reachable == false ? .offline : .ready)
-                resetBackoff()
-                if !(await disk.save(entry)) { withdraw() }
-            case 304:
-                guard var entry = cached, isCurrent(entry), let snapshot, response.body.isEmpty,
-                      response.header("ETag") == entry.version else { await discard(); return }
-                entry.checkedAt = now()
-                entry.bootTime = bootTime()
-                install(snapshot, entry: entry, state: reachable == false ? .offline : .ready)
+                                                     checkedAt: checkedAt, bootTime: bootTime(), body: response.body)
+                let window = PublicationValidity(checkedAt: checkedAt, now: checkedAt, instant: instant)
+                install(loaded, entry: entry, state: reachable == false ? .offline : .ready, window: window)
                 resetBackoff()
                 if !(await disk.save(entry)) { withdraw() }
             case 408, 429, 500...599:
@@ -265,12 +286,11 @@ final class SupportCompanyDictionary: ObservableObject {
     private func isCurrent(_ entry: DistributionCache.Entry) -> Bool {
         let date = now()
         let age = date.timeIntervalSince(entry.checkedAt)
-        return age >= 0 && age < Self.offlineLifetime && validity?.permits(date) != false
+        return validity?.permits(date) == true && age >= 0 && age < Self.offlineLifetime
     }
 
     private func install(_ value: SupportDictionaryPublication, entry: DistributionCache.Entry, state: State,
-                         elapsed: TimeInterval = 0) {
-        let window = PublicationValidity(checkedAt: entry.checkedAt, now: now(), elapsed: elapsed)
+                         window: PublicationValidity) {
         validity = window
         publish(value, window)
         cached = entry
@@ -389,13 +409,17 @@ private actor DistributionCache {
         if owner >= 0 { _ = Darwin.close(owner); owner = -1 }
     }
 
-    func ownsDirectory() -> Bool {
+    private func identitiesMatch() -> Bool {
         func matches(_ fd: Int32, _ path: String) -> Bool {
             var held = stat(), current = stat()
             return fd >= 0 && Darwin.fstat(fd, &held) == 0 && Darwin.lstat(path, &current) == 0
                 && held.st_dev == current.st_dev && held.st_ino == current.st_ino
         }
-        guard matches(owner, lockFile.path), matches(folder, directory.path) else {
+        return matches(owner, lockFile.path) && matches(folder, directory.path)
+    }
+
+    func ownsDirectory() -> Bool {
+        guard identitiesMatch() else {
             relinquish()
             return false
         }
@@ -430,7 +454,7 @@ private actor DistributionCache {
     }
 
     private func load() -> Entry? {
-        let fd = Darwin.open(directory.appendingPathComponent(name).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let fd = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, mode_t(0))
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
@@ -450,23 +474,25 @@ private actor DistributionCache {
     func save(_ entry: Entry) -> Bool {
         guard ownsDirectory() else { return false }
         let temporary = "." + UUID().uuidString
-        let url = directory.appendingPathComponent(temporary)
         do {
-            let encoder = PropertyListEncoder()
-            encoder.outputFormat = .binary
-            let data = try encoder.encode(entry)
-            let fd = Darwin.open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
-            guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            defer { if folder >= 0 { _ = Darwin.unlinkat(folder, temporary, 0) } }
-            guard ownsDirectory() else { return false }
-            try handle.write(contentsOf: data)
-            try handle.close()
-            var cacheURL = url
+            // Exclude the cache directory before creating any temporary content.
+            var cacheURL = directory
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try cacheURL.setResourceValues(values)
             guard ownsDirectory() else { return false }
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let data = try encoder.encode(entry)
+            let fd = openat(folder, temporary, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+            guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            // Keep the directory descriptor alive for cleanup on identity loss.
+            defer { _ = Darwin.unlinkat(folder, temporary, 0) }
+            guard identitiesMatch() else { throw CocoaError(.fileWriteNoPermission) }
+            try handle.write(contentsOf: data)
+            try handle.close()
+            guard identitiesMatch() else { throw CocoaError(.fileWriteNoPermission) }
             guard Darwin.renameat(folder, temporary, folder, name) == 0 else { throw CocoaError(.fileWriteUnknown) }
         } catch {
             clear()
