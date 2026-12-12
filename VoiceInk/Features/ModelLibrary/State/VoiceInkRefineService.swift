@@ -183,10 +183,11 @@ final class VoiceInkRefineService: ObservableObject {
             throw VoiceInkRefineError.modelNotDownloaded(model)
         }
 
+        let instructions = model.systemPrompt
         return try await Self.inferenceClient.enhance(
             transcript: transcript,
             modelDirectory: snapshotURL,
-            systemPrompt: vocabulary.enhancementPrompt(instructions: model.systemPrompt)
+            makeSystemPrompt: { vocabulary.enhancementPrompt(instructions: instructions) }
         )
     }
 

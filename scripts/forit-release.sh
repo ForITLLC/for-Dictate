@@ -177,6 +177,12 @@ if /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$INFO" >/dev/null 2>&1; then
   fail "Info.plist still has a Sparkle feed (SUFeedURL)"
 fi
 
+# The private release host supplies the app-only Support grant. Validate and copy
+# only its dictionary fields before signing, without writing the grant to logs.
+[[ -n ${FORIT_COMPANY_DICTIONARY_CAPABILITY_PLIST:-} ]] || fail 'private company dictionary release input is unavailable'
+/usr/bin/python3 scripts/forit-package-dictionary-capability.py \
+  "$FORIT_COMPANY_DICTIONARY_CAPABILITY_PLIST" "$APP/Contents/Resources"
+
 # --- Sign every nested piece of code, deepest first, then the app. ---
 sign() {
   codesign --force --timestamp --options runtime \

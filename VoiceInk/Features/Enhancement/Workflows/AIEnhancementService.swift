@@ -168,6 +168,10 @@ class AIEnhancementService: ObservableObject {
             throw EnhancementError.notConfigured
         }
 
+        if provider != .openRouter, provider != .ollama, provider != .localCLI {
+            try await waitForRateLimit()
+        }
+
         let modelName = configuration.modelName ?? provider.defaultModel
         let formattedText = getUserMessage(
             text: text,
@@ -176,10 +180,6 @@ class AIEnhancementService: ObservableObject {
             vocabulary: vocabulary
         )
         let systemMessage = prompt.systemText
-
-        if provider != .openRouter, provider != .ollama, provider != .localCLI {
-            try await waitForRateLimit()
-        }
 
         do {
             let completion = try await aiService.performChatCompletion(

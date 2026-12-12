@@ -253,6 +253,7 @@ enum AppSearchIndex {
     private static var dictionary: [Entry] {
         let dictionarySettings = String(localized: "Dictionary Settings")
         return [
+            Entry(String(localized: "Company terms"), nil, .dictionary, "company dictionary names spellings", destination: .dictionaryTab(.company)),
             Entry(String(localized: "Vocabulary"), nil, .dictionary, "words names terms spelling", destination: .dictionaryTab(.spellings)),
             Entry(String(localized: "Word Replacements"), nil, .dictionary, "replace replacement abbreviation", destination: .dictionaryTab(.replacements)),
             Entry(String(localized: "Auto-Learn Dictionary"), dictionarySettings, .dictionary, "auto learn corrections", destination: .dictionarySettings, anchor: .autoLearnDictionary),

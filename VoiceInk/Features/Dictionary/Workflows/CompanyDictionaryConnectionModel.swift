@@ -19,20 +19,6 @@ final class CompanyDictionaryConnectionModel: ObservableObject {
     private var signInTask: Task<Void, Never>?
     private var subscriptions = Set<AnyCancellable>()
 
-    convenience init() {
-        let bundleID = Bundle.main.bundleIdentifier ?? "io.forit.dictate"
-        let redirect = URL(string: "\(bundleID)://oauth/callback")!
-        let browser = BrowserSignIn(configuration: .forIT(redirectURI: redirect))
-        let client = CompanyDictionaryClient { snapshot, expiresAt in
-            SharedVocabularyService.shared.setCompanySnapshot(snapshot, validUntil: expiresAt)
-        }
-        self.init(client: client, browser: browser, bundleID: bundleID,
-                  openAuthorizationURL: { NSWorkspace.shared.open($0) })
-    }
-
-    /// Production uses the convenience initializer. Native fixtures can supply
-    /// isolated services and a non-opening browser action without constructing
-    /// a production credential store or subscribing to host lifecycle events.
     init(client: CompanyDictionaryClient, browser: BrowserSignIn, bundleID: String,
          observeLifecycle: Bool = true, openAuthorizationURL: @escaping BrowserSignIn.Opener) {
         self.client = client

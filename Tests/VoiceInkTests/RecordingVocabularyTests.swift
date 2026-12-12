@@ -148,6 +148,13 @@ final class RecordingVocabularyTests: XCTestCase {
             preferences: .init(suppressed: ["SyntheticCo"]), personalWords: [],
             companySnapshot: row, companyValidUntil: .distantFuture)
         XCTAssertEqual(RecordingVocabulary(savedSnapshot: suppressed).finalizeCompanySpelling(phrase), phrase)
+        XCTAssertFalse(RecordingVocabulary(savedSnapshot: suppressed).userMessageBlock.contains("SyntheticCo"))
+        let choices = try SharedVocabularyPreferences(overrides: ["SyntheticCo": "My Spelling"]).validated()
+        let overridden = SharedVocabularyResolver.resolve(catalog: catalog, preferences: choices, personalWords: [],
+            companySnapshot: row, companyValidUntil: .distantFuture)
+        let prompt = RecordingVocabulary(savedSnapshot: overridden).userMessageBlock
+        XCTAssertTrue(prompt.contains("My Spelling"))
+        XCTAssertFalse(prompt.contains("SyntheticCo"))
     }
 
     func testExactInternalCaseIsRestoredOnlyForDistinctiveCanonicals() {
@@ -256,39 +263,42 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertTrue(RecordingVocabulary(savedTerms: ["A&B <C>"]).enhancementSection.contains("A&amp;B &lt;C&gt;"))
     }
 
-    func testOnlyFinalCorrectionReceivesCompanyWordsAndCleanupHistoryRetainsTheUsersWords() async throws {
-        let vocabulary = RecordingVocabulary(savedSnapshot: .init(
-            revision: 1, words: ["Personal", "Unspoken Tenant Name", "Company"], omittedCount: 0,
-            companyValidUntil: .distantFuture, wordsWithoutCompany: ["Personal"]
-        ), screenNames: ["Screen Name"])
-        XCTAssertEqual(vocabulary.terms, ["Personal", "Screen Name"])
-        let spokenText = "I used the word Company in this recording."
+    func testEnhancementReceivesEscapedCompanySpellingsAndHistoryKeepsTheSentRequest() async throws {
+        let companyName = "Studio & <Co>"
+        let escapedName = "Studio &amp; &lt;Co&gt;"
+        let source = try company(companyName, aliases: ["studio spoken form"], observed: ["studio spoken form"])
+        let snapshot = SharedVocabularyResolver.resolve(catalog: .init(revision: 1, terms: ["Local"]),
+            preferences: .init(), personalWords: ["Personal"], companySnapshot: source, companyValidUntil: .distantFuture)
+        let vocabulary = RecordingVocabulary(savedSnapshot: snapshot, screenNames: ["Screen Name", "personal"])
+        XCTAssertEqual(vocabulary.terms, ["Personal", "Local", "Screen Name"])
+        let spokenText = "I used the word <literal> & kept it."
         let userText = try await vocabulary.correctPersonalTranscription(spokenText, using: { text, terms in
-            XCTAssertEqual(terms, ["Personal", "Screen Name"])
+            XCTAssertEqual(terms, ["Personal", "Local", "Screen Name"])
             return text
         })
-        let prompt = vocabulary.enhancementPrompt(instructions: "Tidy the transcript.", context: "Selected text")
+        let instructions = "Tidy the transcript."
+        let localPrompt = vocabulary.enhancementPrompt(instructions: instructions)
+        let userMessage = vocabulary.enhancementUserMessage(userText)
+        for payload in [localPrompt, userMessage] {
+            XCTAssertTrue(payload.contains(escapedName))
+            XCTAssertFalse(payload.contains(companyName))
+            XCTAssertFalse(payload.contains("studio spoken form"))
+            for name in ["Personal", "Local", "Screen Name"] {
+                XCTAssertEqual(payload.components(separatedBy: name).count, 2)
+            }
+        }
+        XCTAssertTrue(userMessage.hasSuffix(spokenText))
         let schema = Schema([Transcription.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: config)
         let writer = ModelContext(container)
-        writer.insert(Transcription(text: userText, duration: 1, aiRequestSystemMessage: prompt,
-                                    aiRequestUserMessage: vocabulary.enhancementUserMessage(userText)))
+        writer.insert(Transcription(text: userText, duration: 1, aiRequestSystemMessage: instructions,
+                                    aiRequestUserMessage: userMessage))
         try writer.save()
         let reader = ModelContext(container)
         let history = try XCTUnwrap(reader.fetch(FetchDescriptor<Transcription>()).first)
-        let storedPrompt = try XCTUnwrap(history.aiRequestSystemMessage)
-        XCTAssertFalse(storedPrompt.contains("Unspoken Tenant Name"))
-        XCTAssertFalse(storedPrompt.contains("Company"))
-        XCTAssertTrue(storedPrompt.contains("Personal"))
-        XCTAssertTrue(storedPrompt.contains("Screen Name"))
-        XCTAssertTrue(storedPrompt.contains("Selected text"))
-        let storedMessage = try XCTUnwrap(history.aiRequestUserMessage)
-        XCTAssertFalse(storedMessage.contains("Unspoken Tenant Name"))
-        XCTAssertTrue(storedMessage.contains("Personal"))
-        XCTAssertTrue(storedMessage.contains("Screen Name"))
-        XCTAssertTrue(storedMessage.hasSuffix(spokenText))
-        XCTAssertEqual(storedMessage.components(separatedBy: "Company").count, 2)
+        XCTAssertEqual(history.aiRequestSystemMessage, instructions)
+        XCTAssertEqual(history.aiRequestUserMessage, userMessage)
         XCTAssertEqual(history.text, spokenText)
     }
 
@@ -304,7 +314,8 @@ final class RecordingVocabularyTests: XCTestCase {
         service.setCompanySnapshot(nil, validUntil: nil)
         XCTAssertEqual(captured.localCorrectionTerms, local)
         XCTAssertFalse(captured.enhancementSection.contains("Company Only"))
-        XCTAssertFalse(materialized.contains("Company Only"))
+        XCTAssertFalse(captured.userMessageBlock.contains("Company Only"))
+        XCTAssertTrue(materialized.contains("Company Only"))
     }
 
     func testIdenticalReplacementRevokesOldRecordingButKeepsNewPublication() throws {
@@ -328,6 +339,9 @@ final class RecordingVocabularyTests: XCTestCase {
         service.setCompanySnapshot(try company("Second Company"), validUntil: .distantFuture)
         let fresh = RecordingVocabulary(savedSnapshot: cache.snapshot)
         XCTAssertEqual(old.localCorrectionTerms, local)
+        XCTAssertFalse(old.userMessageBlock.contains("First Company"))
+        XCTAssertFalse(fresh.userMessageBlock.contains("First Company"))
+        XCTAssertTrue(fresh.userMessageBlock.contains("Second Company"))
         XCTAssertFalse(fresh.localCorrectionTerms.contains("First Company"))
         XCTAssertTrue(fresh.localCorrectionTerms.contains("Second Company"))
     }
@@ -337,13 +351,15 @@ final class RecordingVocabularyTests: XCTestCase {
         let vocabulary = bound(clock: clock)
         let companyOnly = bound(local: [], clock: clock)
         XCTAssertEqual(vocabulary.localCorrectionTerms, ["Personal", "Company"])
-        XCTAssertTrue(companyOnly.enhancementSection.isEmpty)
+        XCTAssertTrue(companyOnly.enhancementSection.contains("Company"))
+        XCTAssertTrue(companyOnly.userMessageBlock.contains("Company"))
         clock.set(expiry)
         XCTAssertEqual(vocabulary.terms, ["Personal"])
         XCTAssertTrue(vocabulary.enhancementSection.contains("Personal"))
         XCTAssertFalse(vocabulary.enhancementSection.contains("Company"))
         XCTAssertEqual(companyOnly.terms, [])
         XCTAssertEqual(companyOnly.enhancementSection, "")
+        XCTAssertEqual(companyOnly.enhancementUserMessage("transcript"), "transcript")
         // The existing Whisper prompt consumer wraps the recording's current terms.
         let emptyHints = ResolvedVocabularySnapshot(revision: 0, words: companyOnly.terms, omittedCount: 0)
         XCTAssertNil(emptyHints.whisperPrompt(preserving: nil))

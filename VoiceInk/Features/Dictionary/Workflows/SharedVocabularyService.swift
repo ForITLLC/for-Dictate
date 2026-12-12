@@ -27,6 +27,7 @@ final class SharedVocabularyService: ObservableObject {
     private var replacementLiterals: [String]? = []
     private var preferencesWarning: String?
     private var companyProjection: CompanyVocabularyProjection?
+    private var distributionVersion: String?
 
     init(files: SharedVocabularyFiles = .standard, cache: SharedVocabularyCache = .shared) {
         self.files = files
@@ -163,9 +164,22 @@ final class SharedVocabularyService: ObservableObject {
         // Revoke first, including when the replacement has identical bytes or
         // changes only account/session binding outside this projection. Every
         // captured snapshot shares the old lease and now reads its local fallback.
+        distributionVersion = nil
         companyProjection?.lease.invalidate()
         companyProjection = CompanyVocabularyProjection(snapshot: snapshot, validUntil: validUntil)
         publishSnapshot()
+    }
+
+    /// A successful revalidation of identical Support content extends eligibility for new recordings.
+    /// Previously captured recordings keep their original deadline and share withdrawal of the version.
+    func setDistributionSnapshot(_ snapshot: CompanyDictionarySnapshot?, validUntil: Date?) {
+        if let snapshot, let lease = companyProjection?.lease, distributionVersion == snapshot.version {
+            companyProjection = CompanyVocabularyProjection(snapshot: snapshot, validUntil: validUntil, lease: lease)
+            publishSnapshot()
+        } else {
+            setCompanySnapshot(snapshot, validUntil: validUntil)
+            distributionVersion = snapshot?.version
+        }
     }
 
     func setSuppressed(_ suppressed: Bool, term: String) throws {

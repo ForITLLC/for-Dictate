@@ -240,9 +240,9 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
     let validUntil: Date
     let activeTermCount: Int
     let unsupportedTermCount: Int
-    let lease = CompanyVocabularyLease()
+    let lease: CompanyVocabularyLease
 
-    init?(snapshot: CompanyDictionarySnapshot?, validUntil: Date?) {
+    init?(snapshot: CompanyDictionarySnapshot?, validUntil: Date?, lease: CompanyVocabularyLease = .init()) {
         guard let snapshot, let validUntil,
             validUntil.timeIntervalSinceReferenceDate.isFinite
         else { return nil }
@@ -256,6 +256,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
             return Term(id: term.id, spelling: spelling, aliases: aliases, observedAliases: Set(observed), kind: term.kind)
         }
         self.validUntil = validUntil
+        self.lease = lease
         activeTermCount = active.count
         unsupportedTermCount = active.count - terms.count
     }

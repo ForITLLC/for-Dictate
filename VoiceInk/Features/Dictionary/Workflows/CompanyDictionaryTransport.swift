@@ -3,13 +3,14 @@ import Foundation
 /// Requests cannot name an arbitrary host or path. Credentials belong only to Support.
 struct CompanyDictionaryRequest: Sendable {
     enum Endpoint: Sendable {
-        case mint, identity, dictionary, revoke
+        case mint, identity, dictionary, distribution, revoke
 
         var path: String {
             switch self {
             case .mint, .revoke: "/api/app/v1/session"
             case .identity: "/api/app/v1/me"
             case .dictionary: "/api/v1/company-dictionary"
+            case .distribution: "/api/v1/company-dictionary/managed"
             }
         }
 
@@ -17,13 +18,14 @@ struct CompanyDictionaryRequest: Sendable {
             switch self {
             case .mint: "POST"
             case .revoke: "DELETE"
-            case .identity, .dictionary: "GET"
+            case .identity, .dictionary, .distribution: "GET"
             }
         }
 
         var maximumBytes: Int {
             switch self {
             case .dictionary: 16 * 1_024 * 1_024
+            case .distribution: 512 * 1_024
             case .identity: 256 * 1_024
             case .mint, .revoke: 16 * 1_024
             }
@@ -49,7 +51,7 @@ struct CompanyDictionaryRequest: Sendable {
         request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let etag {
-            guard endpoint.path == "/api/v1/company-dictionary", Self.isStrongETag(etag)
+            guard endpoint == .dictionary || endpoint == .distribution, Self.isStrongETag(etag)
             else { throw CompanyDictionaryTransportError.invalidRequest }
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
@@ -72,7 +74,7 @@ struct CompanyDictionaryRequest: Sendable {
 
 struct CompanyDictionaryHTTPResponse: Sendable {
     let status: Int
-    /// Only ETag and Retry-After are retained by the production transport.
+    /// Only representation and retry headers are retained by the production transport.
     let headers: [String: String]
     let body: Data
 
@@ -187,7 +189,7 @@ private final class CompanyDictionaryTransfer: NSObject, URLSessionDataDelegate,
             finish(.failure(CompanyDictionaryTransportError.invalidResponse))
             return
         }
-        if response.statusCode == 401 || response.statusCode == 403 {
+        if [401, 403, 404, 410].contains(response.statusCode) {
             // Authorization was refused at the headers. Oversized, broken or
             // missing error bodies must never turn this into stale-cache use.
             completionHandler(.cancel)
@@ -249,7 +251,7 @@ private final class CompanyDictionaryTransfer: NSObject, URLSessionDataDelegate,
             return
         }
         var headers: [String: String] = [:]
-        for name in ["ETag", "Retry-After"] {
+        for name in ["ETag", "Retry-After", "Content-Type"] {
             if let value = response.value(forHTTPHeaderField: name) { headers[name] = value }
         }
         finish(.success(.init(status: response.statusCode, headers: headers, body: bytes)))

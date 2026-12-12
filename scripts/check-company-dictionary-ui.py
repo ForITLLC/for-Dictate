@@ -14,9 +14,8 @@ import sys
 import time
 import zipfile
 
-COMMON_REVISION = "8263a8da050265bb1736bdd601efd253fda03030"
-FIXTURES = ("signedout", "empty", "full", "stale", "error", "loading", "search", "longnames",
-            "signin", "browser-wait", "keyboard-close", "close", "cancel", "signout")
+COMMON_REVISION = "e914760c390c7cc7cb407741229514ae1d4eec1e"
+FIXTURES = ("full", "loading", "unavailable", "offline", "empty", "search", "longnames", "updated", "withdrawn", "navigation")
 SOURCES = (
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabulary.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",
@@ -26,12 +25,10 @@ SOURCES = (
     "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyService.swift",
     "VoiceInk/Infrastructure/Persistence/Models/VocabularyWord.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanyDictionarySnapshot.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryCallbackRoute.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryClient.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryStore.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryTransport.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryConnectionModel.swift",
+    "VoiceInk/Features/Dictionary/Workflows/SupportCompanyDictionary.swift",
     "VoiceInk/Features/Dictionary/Views/CompanyDictionaryView.swift",
+    "VoiceInk/Features/Dictionary/Views/DictionaryLandingView.swift",
     "forit/ui-fixtures/CompanyDictionaryUIFixture.swift",
 )
 MAX_PNG = 16 * 1024 * 1024
@@ -126,7 +123,7 @@ def preflight(root, commit):
     if not common.is_absolute() or common.is_symlink() or common.resolve() != common:
         raise RuntimeError("Owner must supply the qualified canonical FORIT_COMMON_ROOT")
     if git(common, "rev-parse", "HEAD") != COMMON_REVISION or git(common, "status", "--porcelain", "--untracked-files=all"):
-        raise RuntimeError("Common must be a clean exact 0.33.0 checkout")
+        raise RuntimeError("Common must be a clean exact 0.34.0 checkout")
     origin = git(common, "config", "--get", "remote.origin.url").lower().removesuffix(".git")
     if origin not in ("https://github.com/foritllc/for-icommon", "git@github.com:foritllc/for-icommon"):
         raise RuntimeError("Common checkout must retain its official existing origin")
@@ -153,7 +150,7 @@ def main():
             "maximumArchiveBytes": 40 * 1024 * 1024,
             "compileTimeoutSeconds": 1200, "captureCellTimeoutSeconds": 45,
             "realSupportAuth": False, "productionAppLaunched": False,
-            "browserOpening": "injected count-only synthetic authority", "credentials": "memory-only synthetic",
+            "supportTransport": "injected synthetic responses", "credentials": "synthetic fixture only",
             "owner": "existing Apple launcher slot/Common gate/process-group/cleanup; no new schedule"}
     if not args.execute:
         print(json.dumps(plan, indent=2))
@@ -287,8 +284,8 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
                     or evidence.get("appearance") != appearance or evidence.get("requestedWindow") != size
                     or [evidence.get("contentWidthPoints"), evidence.get("contentHeightPoints")] != [int(v) for v in size.split("x")]
                     or evidence.get("sourceCommit") != commit or evidence.get("commonRevision") != COMMON_REVISION
-                    or evidence.get("syntheticOnly") is not True or evidence.get("browserNetworkRequests") != 0
-                    or evidence.get("realBrowserOpened") is not False):
+                    or evidence.get("syntheticOnly") is not True or evidence.get("surfaceIsAttachedSheet") is not False
+                    or evidence.get("productionView") != "DictionaryLandingView/CompanyDictionaryView"):
                 raise RuntimeError(f"Native identity/isolation mismatch for {name}")
             total_png += len(raw)
             if total_png > MAX_SCREENSHOTS:
