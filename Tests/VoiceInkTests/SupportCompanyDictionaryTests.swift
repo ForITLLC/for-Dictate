@@ -39,7 +39,11 @@ final class SupportCompanyDictionaryTests: XCTestCase {
 
     private func directory() -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let lock = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".lock")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: lock)
+        }
         return url
     }
 
@@ -69,7 +73,6 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         await client.refresh()
         let captured = cache.snapshot
         XCTAssertEqual(client.snapshot?.terms.first?.observedSpokenForms, ["sample spelling"])
-        XCTAssertFalse(captured.words(at: Date().addingTimeInterval(-60)).contains("ExampleAgent"))
         let checked = Date(), start = ContinuousClock().now
         let almostExpired = checked.addingTimeInterval(PublicationValidity.lifetime - 1)
         let window = PublicationValidity(checkedAt: checked, now: almostExpired, instant: start)
@@ -91,6 +94,9 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         XCTAssertFalse(captured.words.contains("ExampleAgent"))
         XCTAssertFalse(service.includesCompanySpelling("ExampleAgent"))
         XCTAssertEqual(client.snapshot?.terms.first?.canonicalSpelling, "NewExample")
+        let current = cache.snapshot
+        service.setDistributionSnapshot(client.snapshot, validity: nil)
+        XCTAssertFalse(current.words.contains("NewExample"))
     }
 
     func testDenialImmediatelyWithdrawsAccessAndErasesOfflineCopy() async throws {
@@ -141,6 +147,89 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             let after = await feed.requests.count
             XCTAssertEqual(after - before, 2, "Only the original owner and its successor may probe")
         }
+    }
+
+    func testRestartRequiresSameBootAndBothClocksWithinAllowance() async throws {
+        let session = UUID(), created = Date(), grant = Self.grant("boot")
+        let original = SupportBootTime(session: session, seconds: 100)
+        let cases: [(SupportBootTime?, Bool)] = [
+            (.init(session: session, seconds: 100 + 25 * 3600), false),
+            (.init(session: UUID(), seconds: 200), false),
+            (.init(session: session, seconds: 99), false),
+            (nil, false),
+            (.init(session: session, seconds: 100 + 23 * 3600), true)
+        ]
+        for (reading, expected) in cases {
+            let url = directory(), feed = Feed()
+            do {
+                let first = SupportCompanyDictionary(capability: grant, directory: url, transport: feed,
+                    now: { created }, bootTime: { original })
+                await feed.queue(try response("RestartExample"))
+                await first.refresh()
+                XCTAssertEqual(first.state, .ready)
+            }
+            let restarted = SupportCompanyDictionary(capability: grant, directory: url, transport: feed,
+                now: { created.addingTimeInterval(2 * 3600) }, bootTime: { reading })
+            await restarted.refresh()
+            XCTAssertEqual(restarted.snapshot != nil, expected)
+            let attempts = await feed.requests
+            XCTAssertEqual(attempts.count, 2)
+            XCTAssertEqual(attempts.last?.etag != nil, expected)
+        }
+    }
+
+    func testObservedClockWithdrawalCannotReverseWhenTimeReturns() async throws {
+        for offset in [-60.0, SupportCompanyDictionary.offlineLifetime + 60] {
+            let clock = OSAllocatedUnfairLock(initialState: Date())
+            let feed = Feed(), cache = SharedVocabularyCache()
+            let service = SharedVocabularyService(cache: cache)
+            let client = SupportCompanyDictionary(capability: Self.grant("observed"), directory: directory(),
+                transport: feed, now: { clock.withLock { $0 } }, publish: service.setDistributionSnapshot)
+            await feed.queue(try response("WindowExample"))
+            await client.refresh()
+            let captured = cache.snapshot
+            XCTAssertTrue(captured.words.contains("WindowExample"))
+            clock.withLock { $0.addTimeInterval(offset) }
+            let changed = clock.withLock { $0 }
+            XCTAssertFalse(captured.words(at: changed).contains("WindowExample"))
+            XCTAssertFalse(captured.words.contains("WindowExample"))
+            await client.networkChanged(isSatisfied: false)
+            XCTAssertNil(client.snapshot)
+            XCTAssertEqual(client.state, .unavailable)
+            clock.withLock { $0 = Date() }
+            await client.refresh()
+            XCTAssertNil(client.snapshot)
+            XCTAssertFalse(captured.words.contains("WindowExample"))
+        }
+    }
+
+    func testDirectoryReplacementWithdrawsOldOwnerWithoutTouchingSuccessor() async throws {
+        let url = directory(), moved = directory(), feed = Feed(), grant = Self.grant("moved")
+        let first = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+        let other = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+        await feed.queue(try response("FirstExample"))
+        await first.refresh()
+        await feed.hold()
+        let request = Task { await first.refresh() }
+        await feed.waitForRequest()
+        try FileManager.default.moveItem(at: url, to: moved)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        await other.refresh()
+        XCTAssertNil(other.snapshot)
+        await feed.release(try response("LateExample", version: "late"))
+        await request.value
+        XCTAssertNil(first.snapshot)
+        await feed.queue(try response("SuccessorExample", version: "next"))
+        await other.refresh()
+        XCTAssertEqual(other.state, .ready)
+        let file = url.appendingPathComponent("active-publication.plist")
+        let saved = try Data(contentsOf: file)
+        await first.refresh()
+        XCTAssertNil(first.snapshot)
+        XCTAssertEqual(try Data(contentsOf: file), saved)
+        let attempts = await feed.requests
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(other.snapshot?.terms.first?.canonicalSpelling, "SuccessorExample")
     }
 
     func testMissingCapabilityCannotUseCacheOrMakeARequest() async throws {
@@ -230,6 +319,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
                 await client.expireIfNeeded()
                 XCTAssertNil(client.snapshot)
                 XCTAssertFalse(captured.words.contains("LeaseExample"))
+                clock.withLock { $0 = Date() }
             }
             await feed.queue(succeeds ? body : unchanged)
             await feed.release(unchanged)
@@ -279,11 +369,9 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         await client.networkChanged(isSatisfied: false)
         XCTAssertEqual(client.state, .offline)
         await feed.queue(try response("RenewedExample", version: "new"))
-        let recovered = Task { await client.networkChanged(isSatisfied: true) }
-        await Task.yield()
+        await client.networkChanged(isSatisfied: true)
         await feed.release(.init(status: 503, headers: [:], body: Data()))
         await first.value
-        await recovered.value
         let requests = await feed.requests
         XCTAssertEqual(requests.count, 3)
         XCTAssertEqual(client.state, .ready)
@@ -299,11 +387,9 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             let active = Task { await reading.refresh() }
             await changing.waitForRequest()
             await changing.queue(.init(status: 403, headers: [:], body: Data()))
-            let change = Task { await reading.networkChanged(isSatisfied: true) }
-            await Task.yield()
+            for _ in 0..<3 { await reading.networkChanged(isSatisfied: true) }
             await changing.release(status == 200 ? initial : .init(status: 304, headers: initial.headers, body: Data()))
             await active.value
-            await change.value
             let records = await changing.requests
             XCTAssertEqual(records.count, 3)
             XCTAssertEqual(reading.state, .unavailable)

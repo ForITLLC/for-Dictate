@@ -171,6 +171,29 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(personal.companyCoverage.includedTermCount, 0)
     }
 
+    func testLegacyWhitespaceChoicesAndPersonalTabSurviveCompanyMatching() throws {
+        let old = SharedVocabularyPreferences(suppressed: ["Hidden"],
+            overrides: ["example studio": "First Choice", "example  studio": "Other Choice", "separate": "Unrelated"])
+        let preferences = try JSONDecoder().decode(SharedVocabularyPreferences.self,
+                                                     from: JSONEncoder().encode(old)).validated()
+        XCTAssertEqual(preferences.overrides, old.overrides)
+        let catalog = try SharedVocabularyCatalog(revision: 1,
+            terms: ["Example Studio", "Example  Studio", "Separate", "Hidden"]).validated()
+        XCTAssertEqual(catalog.terms.count, 4)
+        let conflict = SharedVocabularyResolver.resolve(catalog: catalog, preferences: preferences, personalWords: [],
+            companySnapshot: try company("Example Studio"), companyValidUntil: .distantFuture)
+        XCTAssertEqual(conflict.words, ["Unrelated"])
+        let input = ["Personal\tName", "Invalid\u{1}Control"]
+        let preferred = SharedVocabularyResolver.resolve(catalog: catalog, preferences: preferences, personalWords: input,
+            companySnapshot: try company("PERSONAL NAME"), companyValidUntil: .distantFuture)
+        XCTAssertEqual(input.first, "Personal\tName")
+        XCTAssertEqual(preferred.providerWords, ["Personal Name", "Unrelated"])
+        XCTAssertEqual(preferred.companyCoverage.includedTermCount, 0)
+        let rendered = RecordingVocabulary(savedSnapshot: preferred).chatRequest(instructions: "", contextAndTranscript: "")
+        XCTAssertTrue(rendered.userMessage.contains("Personal Name"))
+        XCTAssertFalse(rendered.userMessage.contains("PERSONAL NAME"))
+    }
+
     func testExactInternalCaseIsRestoredOnlyForDistinctiveCanonicals() {
         var rules = CompanySpellingRules()
         rules.register(form: "QuietDesk", spelling: "QuietDesk")

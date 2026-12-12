@@ -18,7 +18,7 @@ FIXTURE = {
 
 
 class CloudPackagingTests(unittest.TestCase):
-    def exchange(self, token, *, frame=None, pin=None, early=False, keep_open=False, valid=False):
+    def exchange(self, token, *, frame=None, pin=None, early=False, keep_open=False, valid=False, fail_sign=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             scripts = root / "scripts"
@@ -28,6 +28,8 @@ class CloudPackagingTests(unittest.TestCase):
             if keep_open:
                 source = source.replace("DEADLINE_SECONDS = 90", "DEADLINE_SECONDS = 0.2")
             (scripts / helper).write_text(source)
+            collector = "forit-release-evidence.py"
+            (scripts / collector).write_bytes((SCRIPTS / collector).read_bytes())
             # Exercise the real entry up to the first host command. Both child
             # stages are synthetic and cannot invoke the Apple release core.
             adapter = "forit-mini-release.sh"
@@ -49,7 +51,12 @@ if os.environ["FORIT_DICTATE_RELEASE_PHASE"] == "prepare":
     if os.environ["TEST_EARLY"] == "1":
         raise SystemExit(7)
     resources.mkdir(parents=True)
+    (Path(os.environ["FORIT_DICTATE_RELEASE_WORK"]) / "prepared").write_text("a" * 40 + "\\n1.0.0\\n")
+    Path("build/forit-release").mkdir()
 else:
+    assert os.environ["FORIT_SOURCE_COMMIT"] == "a" * 40
+    if os.environ["TEST_FAIL_SIGN"] == "1":
+        raise SystemExit(23)
     value = plistlib.loads((resources / "ForITCompanyDictionaryCapability.plist").read_bytes())
     assert value.pop("schemaVersion") == 1
     assert value.pop("companyId") == "f0817001-0001-0001-0001-000000000001"
@@ -61,6 +68,7 @@ else:
             reader, send = os.pipe()
             digest = hashlib.sha256(token).hexdigest()
             env = dict(PATH="/usr/bin:/bin", TEST_HASH=digest, TEST_FDS=f"{writer},{reader}",
+                       TEST_FAIL_SIGN="1" if fail_sign else "0",
                        TEST_EARLY="1" if early and pin is None else "0", FORIT_DICTATE_CAPABILITY_READY_FD=str(writer),
                        FORIT_DICTATE_CAPABILITY_INPUT_FD=str(reader),
                        FORIT_DICTATE_CAPABILITY_FINGERPRINT=digest[:12] if pin is None else pin)
@@ -88,6 +96,13 @@ else:
                 self.assertEqual(job.returncode == 0, valid)
                 self.assertEqual((root / "signed").exists(), valid)
                 self.assertFalse(list((root / "build").glob(".forit-distribution.*")))
+                if not valid and not early:
+                    evidence = (root / "build/forit-release/release-evidence.log").read_bytes()
+                    self.assertNotIn(token, evidence)
+                    receipt = json.loads(evidence)
+                    self.assertEqual(receipt["status"], "FAIL")
+                    self.assertEqual(receipt["request"]["commit"], "a" * 40)
+                    self.assertEqual(receipt["exitCode"], 23 if fail_sign else 1)
 
     def test_ready_after_build_and_single_delivery_without_inheritance(self):
         for token in [FIXTURE["readCapability"].encode(), b"fspk_" + b"-" * 27, b"fspk_" + b"_" * 251]:
@@ -95,6 +110,9 @@ else:
 
     def test_failed_build_never_signals(self):
         self.exchange(FIXTURE["readCapability"].encode(), early=True)
+
+    def test_early_sign_failure_records_prepared_source(self):
+        self.exchange(FIXTURE["readCapability"].encode(), fail_sign=True)
 
     def test_missing_or_malformed_fingerprint_never_signals(self):
         for pin in ["", "invalid", "A" * 12, "0" * 13]:

@@ -2,6 +2,12 @@
 
 The Dictionary opens to Company terms. Personal vocabulary and Replacements remain available in the section picker. Dictate gets company terms from ForIT Support and keeps an eligible private offline copy. The screen requires no person to connect an account.
 
+Company terms remain eligible for up to 24 hours after a successful check. Dictate
+uses the shorter allowance from the wall clock and elapsed time including sleep.
+Relaunching on the same boot preserves that limit. After a reboot or loss of
+clock continuity the app waits for its next successful automatic check. Only one
+running copy owns the cache. Personal vocabulary remains available independently.
+
 ## Native acceptance
 
 Run `bash scripts/forit-mini-ui-check.sh --plan` to print the source, fixture states and capture bounds. The isolated Mini GUI guest runs the actual SwiftUI Dictionary section picker and company list with synthetic data. The fixture uses the production read client with an injected transport and a private cache directory to exercise initial delivery, a changed revision and withdrawal. The loading capture uses the client’s initial state. A 503 without cached data produces the unavailable state. A 503 after a successful fetch preserves the cached terms. Synthetic payloads contain only canonical, spoken and observed forms. Separate cells search both forms and show exclusions caused by the spelling, total count and combined byte limits. Navigation checks switch to fixture destinations for the two pre-existing sections, then return to the production company list.

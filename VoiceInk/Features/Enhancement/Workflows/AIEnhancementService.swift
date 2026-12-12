@@ -171,14 +171,17 @@ class AIEnhancementService: ObservableObject {
             let (completion, request) = try await vocabulary.sendChatRequest(
                 instructions: prompt.systemText, contextAndTranscript: boxes,
                 retryAfter: { error in
-                    guard provider == .ollama, retryOnTimeout, case LocalAIError.timeout = error else { return false }
-                    return true
+                    guard retryOnTimeout else { return false }
+                    if case LocalAIError.timeout = error { return true }
+                    if case LLMKitError.timeout = error { return true }
+                    return false
                 }
             ) { request in
                 try await self.aiService.performChatCompletion(
                     provider: provider, modelName: modelName, messages: [.user(request.userMessage)],
                     systemPrompt: request.systemMessage, localUserPrompt: request.userMessage, timeout: self.requestTimeout,
-                    retryOnTimeout: provider != .ollama && retryOnTimeout
+                    // Rebuild the prompt against the live lease on every attempt.
+                    retryOnTimeout: false
                 )
             }
             if let openRouterCompletion = completion.openRouterCompletion {

@@ -70,6 +70,10 @@ private struct AXNode {
     let window: Int
     let role: String
     let label: String
+    let title: String
+    var text: [String] {
+        [label, title, OwnUI.object(element, "accessibilityValue") as? String ?? ""].filter { !$0.isEmpty }
+    }
     let identifier: String
     let inDialog: Bool
     var frame: NSRect? {
@@ -78,7 +82,7 @@ private struct AXNode {
         return boxed.rectValue
     }
     var record: [String: Any] {
-        var value: [String: Any] = ["window": window, "role": role, "label": String(label.prefix(512)),
+        var value: [String: Any] = ["window": window, "role": role, "label": String(label.prefix(512)), "title": String(title.prefix(512)),
                                     "identifier": identifier, "inDialog": inDialog]
         if let frame {
             value["framePoints"] = [Double(frame.origin.x), Double(frame.origin.y), Double(frame.width), Double(frame.height)]
@@ -105,6 +109,7 @@ private enum OwnUI {
             let isDialog = dialog || ["AXSheet", "AXDialog", "AXAlert"].contains(role)
             result.append(.init(element: element, window: window, role: role,
                                 label: object(element, "accessibilityLabel") as? String ?? "",
+                                title: object(element, "accessibilityTitle") as? String ?? "",
                                 identifier: object(element, "accessibilityIdentifier") as? String ?? "",
                                 inDialog: isDialog))
             if let children = object(element, "accessibilityChildren") as? [AnyObject] {
@@ -322,11 +327,12 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         let originalID = rowPrefix + (snapshot.terms.first?.id ?? "")
         let changedID = rowPrefix + replacement.terms[0].id
         func visible(_ id: String) -> Bool { OwnUI.nodes().contains { $0.identifier == id } }
-        func reads(_ id: String, _ expected: String) -> Bool {
+        func reads(_ id: String, _ expected: String, inWindow: Bool = false) -> Bool {
             OwnUI.nodes().contains { node in
-                guard node.identifier == id else { return false }
-                let value = OwnUI.object(node.element, "accessibilityValue") as? String
-                return node.label == expected || value == expected
+                guard node.identifier == id, node.text.contains(expected) else { return false }
+                guard inWindow else { return true }
+                guard node.window == window.windowNumber, let frame = node.frame, !frame.isEmpty else { return false }
+                return window.frame.contains(frame)
             }
         }
         func verifySummary(_ state: SupportCompanyDictionary.State) async throws {
@@ -341,7 +347,18 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
                 dictionary.state == state && reads("dictate.companyDictionary.status", expected)
             }
             if let total = dictionary.snapshot?.terms.count, total > 0 {
-                let count = vocabulary.companyCoverage.includedTermCount
+                let expectedCounts: (Int, Int)
+                switch fixture {
+                case "longnames": expectedCounts = (0, 1)
+                case "term-budget": expectedCounts = (256, 280)
+                case "byte-budget": expectedCounts = (41, 55) // 144 UTF-8 bytes plus two separator bytes
+                case "updated" where dictionary.snapshot?.version == replacement.version: expectedCounts = (1, 1)
+                default: expectedCounts = (3, 3)
+                }
+                let (count, published) = expectedCounts
+                guard total == published, vocabulary.companyCoverage.includedTermCount == count else {
+                    throw FixtureFailure.assertion("Unexpected synthetic coverage")
+                }
                 let coverage = "\(count) of \(total) company terms included in your vocabulary"
                 try await OwnUI.wait("accessible coverage matches the resolved vocabulary") {
                     reads("dictate.companyDictionary.coverage", coverage)
@@ -391,14 +408,19 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
                 try OwnUI.search(query)
             }
             try await OwnUI.wait("read-only source spelling and exclusion both visible") {
-                visible(rowPrefix + excluded.id) && visible(excludedPrefix + excluded.id)
+                let reason = fixture == "longnames"
+                    ? "Read only. This spelling exceeds the limits for local correction and enhancement."
+                    : "Read only. Excluded by your vocabulary choices or the combined vocabulary limit."
+                return (fixture == "longnames" || !visible(originalID))
+                    && reads(rowPrefix + excluded.id, excluded.canonicalSpelling, inWindow: true)
+                    && reads(excludedPrefix + excluded.id, reason, inWindow: true)
             }
             interactions.append(["name": "ineligible source spelling has a read-only reason and resolved coverage", "status": "observed"])
         }
         if fixture == "navigation" {
             for (title, id) in [("Personal vocabulary", "fixture.personal"), ("Replacements", "fixture.replacements"),
                                 ("Company terms", originalID)] {
-                guard let segment = OwnUI.nodes().first(where: { $0.label == title && ($0.role == "AXRadioButton" || $0.role == "AXButton") })
+                guard let segment = OwnUI.nodes().first(where: { $0.text.contains(title) && ($0.role == "AXRadioButton" || $0.role == "AXButton") })
                 else { throw FixtureFailure.actionUnavailable(title) }
                 try OwnUI.press(segment)
                 try await OwnUI.wait("switch to " + title) { visible(id) }
@@ -407,7 +429,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         }
         let nodes = OwnUI.nodes()
         let forbidden = ["connect company dictionary", "sign in", "sign out", "connect account"]
-        guard window.attachedSheet == nil, !nodes.contains(where: { forbidden.contains($0.label.lowercased()) }) else {
+        guard window.attachedSheet == nil, !nodes.contains(where: { $0.text.contains { forbidden.contains($0.lowercased()) } }) else {
             throw FixtureFailure.assertion("Unexpected account setup UI")
         }
         interactions.append(["name": "no account action or sign-in prompt", "status": "observed"])

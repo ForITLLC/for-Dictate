@@ -13,6 +13,8 @@ struct CompanyDictionaryView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 syncStatus
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(statusText)
                     .accessibilityIdentifier("dictate.companyDictionary.status")
             }
 
@@ -83,21 +85,27 @@ struct CompanyDictionaryView: View {
         return "Read only. Excluded by your vocabulary choices or the combined vocabulary limit."
     }
 
+    private var statusText: Text {
+        switch dictionary.state {
+        case .loading: Text("Checking ForIT Support for company terms…")
+        case .unavailable: Text("Company terms are unavailable. Dictate will check ForIT Support again automatically.")
+        case .offline: Text("Using the saved company terms. They may be out of date until ForIT Support is available.")
+        case .ready: Text("Synced with ForIT Support")
+        }
+    }
+
     @ViewBuilder
     private var syncStatus: some View {
-        switch dictionary.state {
-        case .loading:
+        if dictionary.state == .loading {
             HStack {
-                ProgressView().controlSize(.small)
-                Text("Checking ForIT Support for company terms…")
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                statusText
             }
-            .accessibilityElement(children: .combine)
-        case .unavailable:
-            Label("Company terms are unavailable. Dictate will check ForIT Support again automatically.", systemImage: "icloud.slash")
-        case .offline:
-            Label("Using the saved company terms. They may be out of date until ForIT Support is available.", systemImage: "icloud.slash")
-        case .ready:
-            Label("Synced with ForIT Support", systemImage: "checkmark.icloud")
+        } else {
+            Label { statusText } icon: {
+                Image(systemName: dictionary.state == .ready ? "checkmark.icloud" : "icloud.slash")
+                    .accessibilityHidden(true)
+            }
         }
     }
 }

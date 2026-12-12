@@ -41,7 +41,6 @@ fail() { printf 'forit-release: %s\n' "$*" >&2; exit 1; }
 [[ -n $VERSION ]] || fail "forit/VERSION is empty"
 [[ $BUILD =~ ^[1-9][0-9]*$ ]] || fail "build number must be a positive integer"
 [[ ${FORIT_GATE_RUN:-} == /* && -f $FORIT_GATE_RUN/lane ]] || fail "an active inherited Common gate run is required"
-[[ -z $(git status --porcelain --untracked-files=all) ]] || fail "source is modified or has untracked files; a shipped build must match a commit"
 [[ -z ${FORIT_SOURCE_COMMIT:-} || $FORIT_SOURCE_COMMIT == "$COMMIT" ]] || fail "source commit does not match the staged checkout"
 
 # The outer launcher owns the existing slot and gate lifecycle. Use the installed wrapper;
@@ -74,12 +73,6 @@ APP="$STAGE/$APP_NAME.app"
 INFO="$APP/Contents/Info.plist"
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
 
-# Keep the former workflow's GPL public-source check in the app-owned path,
-# including builds staged from the private mirror.
-public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' \
-  "https://api.github.com/repos/ForITLLC/for-Dictate/commits/$COMMIT")
-[[ $public_status == 200 ]] || fail "source commit is not available in the public fork (HTTP $public_status)"
-
 finish() {
   local result=$?
   trap - EXIT
@@ -93,8 +86,17 @@ finish() {
   fi
   exit "$result"
 }
+RESOLVED=VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 trap finish EXIT
 if [[ ${FORIT_DICTATE_RELEASE_PHASE:-} == prepare ]]; then
+changes=$(git status --porcelain --untracked-files=all)
+[[ -z $changes ]] || fail "source is modified or has untracked files; a shipped build must match a commit"
+# Keep the former workflow's GPL public-source check in the app-owned path,
+# including builds staged from the private mirror.
+public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' \
+  "https://api.github.com/repos/ForITLLC/for-Dictate/commits/$COMMIT")
+[[ $public_status == 200 ]] || fail "source commit is not available in the public fork (HTTP $public_status)"
+
 rm -rf "$OUT" "$DERIVED"
 mkdir -p "$OUT"
 mkdir "$STAGE"
@@ -135,6 +137,7 @@ PKG_ARGS=(
   -scheme VoiceInk
   -derivedDataPath "$DERIVED"
   -packageAuthorizationProvider netrc
+  -onlyUsePackageVersionsFromResolvedFile
 )
 
 log "Resolving Swift packages"
@@ -144,10 +147,19 @@ grep -E '^(build-slot |error:|.*: error:)' "$OUT/resolve.log" || true
 (( rc != 124 )) || exit 124
 (( rc == 0 )) || fail "package resolution failed ($rc; see resolve.log)"
 # Preserve genuine SDK resolution for release evidence; subsequent compilation must use it.
-RESOLVED=VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 [[ -f $RESOLVED ]] || fail "SDK resolver did not leave the canonical Package.resolved"
+# Xcode may rewrite format metadata. Never accept a change to a shipping pin.
+/usr/bin/python3 - "$RESOLVED" "$COMMIT" <<'PYCODE'
+import json, pathlib, subprocess, sys
+path, commit = sys.argv[1:]
+original = subprocess.check_output(["git", "show", commit + ":" + path])
+def pins(blob):
+    rows = json.loads(blob)["pins"]
+    return sorted(json.dumps(row, sort_keys=True) for row in rows)
+if pins(original) != pins(pathlib.Path(path).read_bytes()):
+    raise SystemExit("Package resolution changed shipping pins")
+PYCODE
 cp "$RESOLVED" "$OUT/Package.resolved"
-PKG_ARGS+=(-onlyUsePackageVersionsFromResolvedFile)
 
 # --- Build, unsigned: signing happens below, inside-out, with the job keychain named explicitly. ---
 log "Building $APP_NAME $VERSION ($BUILD) from $COMMIT"
@@ -189,11 +201,15 @@ if /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$INFO" >/dev/null 2>&1; then
 fi
 
 # Only a successful prepare allows the supervisor to request the grant.
+printf '%s\n%s\n' "$COMMIT" "$VERSION" > "$WORK/prepared"
 trap - EXIT
 exit 0
 fi
 
 [[ ${FORIT_DICTATE_RELEASE_PHASE:-} == sign ]] || fail 'invalid release phase'
+changes=$(git status --porcelain --untracked-files=all -- . ":(exclude)$RESOLVED")
+[[ -z $changes ]] || fail 'source changed during preparation'
+cmp -s "$RESOLVED" "$OUT/Package.resolved" || fail 'resolved pins changed after preparation'
 [[ -s "$APP/Contents/Resources/ForITCompanyDictionaryCapability.plist" ]] || fail 'missing dictionary resource'
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" && $(plist CFBundleVersion) == "$BUILD" ]] || fail 'app changed between stages'
 

@@ -4,6 +4,36 @@ import Darwin
 import Foundation
 import Network
 
+/// Persist a sleep-inclusive clock only within the boot in which it was read.
+/// A wall clock alone cannot establish the remaining allowance after relaunch.
+struct SupportBootTime: Codable, Sendable {
+    let session: UUID
+    let seconds: TimeInterval
+
+    private static let bootSession: UUID? = {
+        var buffer = [CChar](repeating: 0, count: 64)
+        var size = buffer.count
+        let result = buffer.withUnsafeMutableBytes {
+            sysctlbyname("kern.bootsessionuuid", $0.baseAddress, &size, nil, 0)
+        }
+        guard result == 0, size > 0, size <= buffer.count, buffer[size - 1] == 0 else { return nil }
+        return UUID(uuidString: String(cString: buffer))
+    }()
+
+    static func current() -> Self? {
+        var scale = mach_timebase_info_data_t()
+        guard let bootSession, mach_timebase_info(&scale) == KERN_SUCCESS,
+              scale.numer > 0, scale.denom > 0 else { return nil }
+        let seconds = Double(mach_continuous_time()) * Double(scale.numer) / Double(scale.denom) / 1e9
+        return Self(session: bootSession, seconds: seconds)
+    }
+
+    func elapsed(to current: Self?) -> TimeInterval? {
+        guard let current, session == current.session, seconds >= 0, current.seconds >= seconds else { return nil }
+        return current.seconds - seconds
+    }
+}
+
 /// App-wide read-only Support publication. The private build supplies the grant; the host,
 /// route, tenant, response limits and permitted use are fixed by the app.
 @MainActor
@@ -40,15 +70,19 @@ final class SupportCompanyDictionary: ObservableObject {
     private var scheduler: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
     private var monitor: NWPathMonitor?
+    private var clockObserver: AnyCancellable?
+    private let bootTime: @Sendable () -> SupportBootTime?
 
     init(capability: String?, directory: URL, transport: any CompanyDictionaryTransport,
          now: @escaping @Sendable () -> Date = { Date() },
+         bootTime: @escaping @Sendable () -> SupportBootTime? = { SupportBootTime.current() },
          publish: @escaping (SupportDictionaryPublication?, PublicationValidity?) -> Void = { _, _ in }) {
         self.capability = capability.flatMap { Self.validCapability($0) ? $0 : nil }
         binding = self.capability.map { DistributionCache.digest(Data($0.utf8)) }
         self.transport = transport
         disk = DistributionCache(directory: directory)
         self.now = now
+        self.bootTime = bootTime
         self.publish = publish
     }
 
@@ -59,6 +93,7 @@ final class SupportCompanyDictionary: ObservableObject {
         transport = SupportCompanyDictionaryTransport()
         disk = nil
         now = { Date() }
+        bootTime = { nil }
         publish = { _, _ in }
         state = preview
         self.snapshot = snapshot
@@ -95,6 +130,10 @@ final class SupportCompanyDictionary: ObservableObject {
 
     func start() {
         guard disk != nil, scheduler == nil else { return }
+        clockObserver = NotificationCenter.default.publisher(for: .NSSystemClockDidChange)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.expireIfNeeded() }
+            }
         scheduler = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
@@ -114,11 +153,15 @@ final class SupportCompanyDictionary: ObservableObject {
         let previous = reachable
         reachable = isSatisfied
         if !isSatisfied {
+            await expireIfNeeded()
             if let cached, isCurrent(cached) { state = .offline }
             return
         }
         // NWPathMonitor may replace one usable interface with another without emitting an offline state.
-        if previous != nil && inFlight != nil { recheckAfterFlight = true }
+        if previous != nil && inFlight != nil {
+            recheckAfterFlight = true
+            return
+        }
         await refresh()
     }
 
@@ -140,7 +183,7 @@ final class SupportCompanyDictionary: ObservableObject {
         guard let disk else { return }
         // A second running copy must neither probe nor revive this owner's permit.
         guard await disk.acquireOwnership() else {
-            state = .unavailable
+            withdraw()
             return
         }
         guard let capability, let binding else { await discard(); return }
@@ -152,13 +195,15 @@ final class SupportCompanyDictionary: ObservableObject {
         if !didRestore {
             didRestore = true
             if let entry = previous, entry.binding == binding, isCurrent(entry),
+               let elapsed = entry.bootTime?.elapsed(to: bootTime()), elapsed < Self.offlineLifetime,
                let loaded = try? decode(entry.body), loaded.version == entry.version {
-                install(loaded, entry: entry, state: .offline)
+                install(loaded, entry: entry, state: .offline, elapsed: elapsed)
             }
         }
         await expireIfNeeded()
         if reachable == false { await markOffline(); return }
         do {
+            guard await disk.ownsDirectory() else { withdraw(); return }
             let validator = cached?.version
             var response = try await transport.send(.init(endpoint: .distribution, credential: capability,
                                                          etag: validator))
@@ -167,10 +212,11 @@ final class SupportCompanyDictionary: ObservableObject {
             if response.status == 304, let validator, response.body.isEmpty,
                response.header("ETag") == validator, cached.map(isCurrent) != true {
                 await discard()
-                guard reachable != false else { return }
+                guard reachable != false, await disk.ownsDirectory() else { return }
                 response = try await transport.send(.init(endpoint: .distribution, credential: capability,
                                                           etag: nil))
             }
+            guard await disk.ownsDirectory() else { withdraw(); return }
             switch response.status {
             case 200:
                 guard response.header("Content-Type")?.split(separator: ";").first?
@@ -180,17 +226,18 @@ final class SupportCompanyDictionary: ObservableObject {
                       snapshot?.version != loaded.version || snapshot == loaded
                 else { await discard(); return }
                 let entry = DistributionCache.Entry(binding: binding, version: loaded.version,
-                                                     checkedAt: now(), body: response.body)
+                                                     checkedAt: now(), bootTime: bootTime(), body: response.body)
                 install(loaded, entry: entry, state: reachable == false ? .offline : .ready)
                 resetBackoff()
-                await disk.save(entry)
+                if !(await disk.save(entry)) { withdraw() }
             case 304:
                 guard var entry = cached, isCurrent(entry), let snapshot, response.body.isEmpty,
                       response.header("ETag") == entry.version else { await discard(); return }
                 entry.checkedAt = now()
+                entry.bootTime = bootTime()
                 install(snapshot, entry: entry, state: reachable == false ? .offline : .ready)
                 resetBackoff()
-                await disk.save(entry)
+                if !(await disk.save(entry)) { withdraw() }
             case 408, 429, 500...599:
                 await markOffline()
                 scheduleRetry()
@@ -221,8 +268,9 @@ final class SupportCompanyDictionary: ObservableObject {
         return age >= 0 && age < Self.offlineLifetime && validity?.permits(date) != false
     }
 
-    private func install(_ value: SupportDictionaryPublication, entry: DistributionCache.Entry, state: State) {
-        let window = PublicationValidity(checkedAt: entry.checkedAt, now: now())
+    private func install(_ value: SupportDictionaryPublication, entry: DistributionCache.Entry, state: State,
+                         elapsed: TimeInterval = 0) {
+        let window = PublicationValidity(checkedAt: entry.checkedAt, now: now(), elapsed: elapsed)
         validity = window
         publish(value, window)
         cached = entry
@@ -243,7 +291,7 @@ final class SupportCompanyDictionary: ObservableObject {
     private func markOffline() async {
         guard let cached, isCurrent(cached) else { await discard(); return }
         state = .offline
-        await disk?.save(cached)
+        if await disk?.save(cached) != true { withdraw() }
     }
 
     private func resetBackoff() {
@@ -264,7 +312,7 @@ final class SupportCompanyDictionary: ObservableObject {
         }
     }
 
-    private func discard() async {
+    private func withdraw() {
         expiryTask?.cancel()
         expiryTask = nil
         validity = nil
@@ -272,6 +320,10 @@ final class SupportCompanyDictionary: ObservableObject {
         cached = nil
         snapshot = nil
         state = .unavailable
+    }
+
+    private func discard() async {
+        withdraw()
         await disk?.clear()
     }
 }
@@ -281,44 +333,73 @@ private actor DistributionCache {
         let binding: String
         let version: String
         var checkedAt: Date
+        var bootTime: SupportBootTime?
         let body: Data
         let checksum: String
 
-        init(binding: String, version: String, checkedAt: Date, body: Data) {
+        init(binding: String, version: String, checkedAt: Date, bootTime: SupportBootTime?, body: Data) {
             self.binding = binding
             self.version = version
             self.checkedAt = checkedAt
+            self.bootTime = bootTime
             self.body = body
             self.checksum = DistributionCache.digest(body)
         }
     }
 
     private let directory: URL
-    private let file: URL
+    private let lockFile: URL
+    private let name = "active-publication.plist"
     private var owner: Int32 = -1
+    private var folder: Int32 = -1
 
     init(directory: URL) {
         self.directory = directory
-        file = directory.appendingPathComponent("active-publication.plist")
+        lockFile = directory.deletingLastPathComponent().appendingPathComponent("." + directory.lastPathComponent + ".lock")
     }
 
     deinit {
+        if folder >= 0 { _ = Darwin.close(folder) }
         if owner >= 0 { _ = Darwin.close(owner) }
     }
 
+    /// The lock lives beside the cache. Replacing the cache cannot create a second
+    /// owner. All removals and commits are relative to the original directory.
     func acquireOwnership() -> Bool {
-        if owner >= 0 { return true }
+        if owner >= 0 { return ownsDirectory() }
+        let manager = FileManager.default
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-        } catch { return false }
-        // This inode stays in place across atomic replacements and permit removal.
-        let url = directory.appendingPathComponent(".publication.lock")
-        owner = url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return -1 }
-            return Darwin.open(path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+            try manager.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            owner = Darwin.open(lockFile.path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW,
+                                mode_t(0o600))
+            guard owner >= 0 else { return false }
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            folder = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            return ownsDirectory()
+        } catch {
+            relinquish()
+            return false
         }
-        return owner >= 0
+    }
+
+    private func relinquish() {
+        if folder >= 0 { _ = Darwin.close(folder); folder = -1 }
+        if owner >= 0 { _ = Darwin.close(owner); owner = -1 }
+    }
+
+    func ownsDirectory() -> Bool {
+        func matches(_ fd: Int32, _ path: String) -> Bool {
+            var held = stat(), current = stat()
+            return fd >= 0 && Darwin.fstat(fd, &held) == 0 && Darwin.lstat(path, &current) == 0
+                && held.st_dev == current.st_dev && held.st_ino == current.st_ino
+        }
+        guard matches(owner, lockFile.path), matches(folder, directory.path) else {
+            relinquish()
+            return false
+        }
+        return true
     }
 
     nonisolated static func digest(_ data: Data) -> String {
@@ -338,54 +419,63 @@ private actor DistributionCache {
     }
 
     func take() throws -> Entry? {
-        guard owner >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        guard ownsDirectory() else { throw CocoaError(.fileReadNoPermission) }
         let entry = load()
-        try invalidate()
+        // Inaccessible is not absent. Refuse the probe unless the prior permit
+        // has been consumed or absence was established in the owned directory.
+        guard ownsDirectory(), Darwin.unlinkat(folder, name, 0) == 0 || errno == ENOENT else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         return entry
     }
 
-    private func invalidate() throws {
-        // A failed lookup (e.g. EACCES) is not proof of absence. Never probe
-        // the server while a prior offline permit might survive a denial.
-        try file.withUnsafeFileSystemRepresentation { path in
-            guard let path else { throw CocoaError(.fileWriteInvalidFileName) }
-            if Darwin.unlink(path) != 0 && errno != ENOENT {
-                try Data().write(to: file, options: .atomic)
-            }
-        }
-    }
-
     private func load() -> Entry? {
-        guard let data = try? Self.read(file, limit: CompanyDictionaryRequest.Endpoint.distribution.maximumBytes + 64 * 1024),
+        let fd = Darwin.open(directory.appendingPathComponent(name).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var metadata = stat()
+        let limit = CompanyDictionaryRequest.Endpoint.distribution.maximumBytes + 64 * 1024
+        guard Darwin.fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+              metadata.st_size >= 0, metadata.st_size <= Int64(limit),
+              let data = try? handle.read(upToCount: limit + 1), data.count == metadata.st_size,
               let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
               entry.body.count <= CompanyDictionaryRequest.Endpoint.distribution.maximumBytes,
               entry.checksum == Self.digest(entry.body) else { return nil }
         return entry
     }
 
-    func save(_ entry: Entry) {
-        guard owner >= 0 else { return }
+    /// Return false on lost ownership. A disk write failure alone does not
+    /// invalidate a fresh server response, but must not leave an older permit.
+    func save(_ entry: Entry) -> Bool {
+        guard ownsDirectory() else { return false }
+        let temporary = "." + UUID().uuidString
+        let url = directory.appendingPathComponent(temporary)
         do {
-            let manager = FileManager.default
-            try manager.createDirectory(at: directory, withIntermediateDirectories: true,
-                                        attributes: [.posixPermissions: 0o700])
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
             let data = try encoder.encode(entry)
-            try data.write(to: file, options: .atomic)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            var cacheURL = file
+            let fd = Darwin.open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+            guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { if folder >= 0 { _ = Darwin.unlinkat(folder, temporary, 0) } }
+            guard ownsDirectory() else { return false }
+            try handle.write(contentsOf: data)
+            try handle.close()
+            var cacheURL = url
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try cacheURL.setResourceValues(values)
+            guard ownsDirectory() else { return false }
+            guard Darwin.renameat(folder, temporary, folder, name) == 0 else { throw CocoaError(.fileWriteUnknown) }
         } catch {
             clear()
         }
+        return ownsDirectory()
     }
 
     func clear() {
-        guard owner >= 0 else { return }
-        try? invalidate()
+        guard ownsDirectory() else { return }
+        _ = Darwin.unlinkat(folder, name, 0)
     }
 }

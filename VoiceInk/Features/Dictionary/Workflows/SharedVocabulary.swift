@@ -28,16 +28,16 @@ struct SharedVocabularyCatalog: Codable, Equatable, Sendable {
         var seen = Set<String>()
         let normalized = try terms.map { try SharedVocabularyResolver.validatedTerm($0) }
             .sorted()
-            .filter { seen.insert(SharedVocabularyResolver.key($0)).inserted }
-            .sorted { SharedVocabularyResolver.key($0) < SharedVocabularyResolver.key($1) }
+            .filter { seen.insert(SharedVocabularyResolver.storageKey($0)).inserted }
+            .sorted { SharedVocabularyResolver.storageKey($0) < SharedVocabularyResolver.storageKey($1) }
         return Self(revision: revision, terms: normalized)
     }
 
     func addingTerm(_ input: String) throws -> Self {
         let current = try validated()
         let term = try SharedVocabularyResolver.validatedTerm(input)
-        let key = SharedVocabularyResolver.key(term)
-        guard !current.terms.contains(where: { SharedVocabularyResolver.key($0) == key }) else {
+        let key = SharedVocabularyResolver.storageKey(term)
+        guard !current.terms.contains(where: { SharedVocabularyResolver.storageKey($0) == key }) else {
             throw SharedVocabularyError.duplicateSharedTerm
         }
         guard current.revision < Int.max else { throw SharedVocabularyError.revisionExhausted }
@@ -59,10 +59,10 @@ struct SharedVocabularyPreferences: Codable, Equatable, Sendable {
         else { throw SharedVocabularyError.limitExceeded }
         var result = Self()
         result.suppressed = try Array(Set(suppressed.map {
-            SharedVocabularyResolver.key(try SharedVocabularyResolver.validatedTerm($0))
+            SharedVocabularyResolver.storageKey(try SharedVocabularyResolver.validatedTerm($0))
         })).sorted()
         for source in overrides.keys.sorted() {
-            let key = SharedVocabularyResolver.key(try SharedVocabularyResolver.validatedTerm(source))
+            let key = SharedVocabularyResolver.storageKey(try SharedVocabularyResolver.validatedTerm(source))
             guard result.overrides[key] == nil else { throw SharedVocabularyError.conflictingOverride }
             result.overrides[key] = try SharedVocabularyResolver.validatedTerm(overrides[source]!)
         }
@@ -129,16 +129,21 @@ struct PublicationValidity: Equatable, Sendable {
     let checkedAt: Date
     let validUntil: Date
     let deadline: ContinuousClock.Instant
+    private let eligibility = CompanyVocabularyLease()
 
-    init(checkedAt: Date, now: Date, instant: ContinuousClock.Instant = ContinuousClock().now) {
+    init(checkedAt: Date, now: Date, elapsed: TimeInterval = 0, instant: ContinuousClock.Instant = ContinuousClock().now) {
         self.checkedAt = checkedAt
         validUntil = checkedAt.addingTimeInterval(Self.lifetime)
-        let remaining = max(0, min(Self.lifetime, validUntil.timeIntervalSince(now)))
+        let remaining = max(0, min(Self.lifetime - elapsed, validUntil.timeIntervalSince(now)))
         deadline = instant.advanced(by: .seconds(remaining))
     }
 
     func permits(_ date: Date, instant: ContinuousClock.Instant = ContinuousClock().now) -> Bool {
-        date >= checkedAt && date < validUntil && instant < deadline
+        guard date >= checkedAt, date < validUntil, instant < deadline else {
+            eligibility.invalidate()
+            return false
+        }
+        return eligibility.isValid
     }
 }
 
@@ -310,6 +315,12 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
 }
 
 enum SharedVocabularyResolver {
+    /// Preserve the shipping catalog and preference identities on disk.
+    static func storageKey(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX"))
+    }
+
     static func key(_ value: String) -> String {
         value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             .precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX"))
@@ -344,15 +355,27 @@ enum SharedVocabularyResolver {
     ) -> ResolvedVocabularySnapshot {
         var personal: [String: String] = [:]
         for raw in personalWords.prefix(SharedVocabularyLimits.personalTerms).sorted() {
-            guard let word = try? validatedTerm(raw) else { continue }
+            let personalText = raw.replacingOccurrences(of: "\t", with: " ")
+            guard let word = try? validatedTerm(personalText) else { continue }
             if personal[key(word)] == nil { personal[key(word)] = word }
         }
-        let suppressed = Set(preferences.suppressed.map(key))
+        var suppressed = Set(preferences.suppressed.map(key))
+        var overrides: [String: String] = [:]
+        for (stored, replacement) in preferences.overrides {
+            let folded = key(stored)
+            if let prior = overrides[folded], prior != replacement {
+                // Both originals remain editable. Exclude only this ambiguous
+                // spelling until its conflicting choices are resolved.
+                suppressed.insert(folded)
+            } else {
+                overrides[folded] = replacement
+            }
+        }
         var shared: [String: String] = [:]
         for term in catalog.terms.sorted() {
             let source = key(term)
             guard !suppressed.contains(source), personal[source] == nil else { continue }
-            let preferred = preferences.overrides[source] ?? term
+            let preferred = overrides[source] ?? term
             shared[key(preferred)] = preferred
         }
         // Keep the original local-only ordering, including override collisions,
@@ -388,10 +411,10 @@ enum SharedVocabularyResolver {
             guard companySources.insert(source).inserted,
                 !suppressed.contains(source), personal[source] == nil
             else { continue }
-            let preferred = preferences.overrides[source] ?? term.spelling
+            let preferred = overrides[source] ?? term.spelling
             guard let spelling = try? validatedTerm(preferred), personal[key(spelling)] == nil else { continue }
             let output = key(spelling)
-            let candidate = Candidate(spelling: spelling, isOverride: preferences.overrides[source] != nil, source: source, isCompany: true)
+            let candidate = Candidate(spelling: spelling, isOverride: overrides[source] != nil, source: source, isCompany: true)
             // An existing explicit spelling choice wins an output collision;
             // equal-ranked company candidates keep their stable source order.
             if let previous = companyWords[output], previous.isOverride || !candidate.isOverride { continue }
@@ -404,10 +427,10 @@ enum SharedVocabularyResolver {
         for term in catalog.terms.sorted() {
             let source = key(term)
             guard !companySources.contains(source), !suppressed.contains(source), personal[source] == nil else { continue }
-            let preferred = preferences.overrides[source] ?? term
+            let preferred = overrides[source] ?? term
             let output = key(preferred)
             guard personal[output] == nil else { continue }
-            localWords[output] = Candidate(spelling: preferred, isOverride: preferences.overrides[source] != nil, source: source, isCompany: false)
+            localWords[output] = Candidate(spelling: preferred, isOverride: overrides[source] != nil, source: source, isCompany: false)
         }
 
         // Personal words, then existing explicit spelling choices, then company
@@ -437,7 +460,7 @@ enum SharedVocabularyResolver {
         for literal in replacements { rules.protect(literal) }
         for term in orderedCompany {
             let source = key(term.spelling)
-            let target = preferences.overrides[source] ?? term.spelling
+            let target = overrides[source] ?? term.spelling
             guard !suppressed.contains(source), personal[source] == nil,
                   includedSources.contains(source) else { continue }
             // Ordinary titles (including product names) leave ordinary sentences unchanged.

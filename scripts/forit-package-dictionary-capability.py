@@ -106,9 +106,27 @@ def release(build):
                                      env=dict(env, FORIT_DICTATE_RELEASE_PHASE="prepare"))
             if prepare.returncode:
                 return prepare.returncode
-            install(ready, source, work / "image/ForIT Dictate.app/Contents/Resources")
-            return subprocess.run(adapter, cwd=root, close_fds=True,
-                                  env=dict(env, FORIT_DICTATE_RELEASE_PHASE="sign")).returncode
+            commit, version = (work / "prepared").read_text(encoding="ascii").splitlines()
+            if not re.fullmatch("[a-f0-9]{40}", commit) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+                raise ValueError
+            result = 1
+            try:
+                install(ready, source, work / "image/ForIT Dictate.app/Contents/Resources")
+                result = subprocess.run(adapter, cwd=root, close_fds=True,
+                                        env=dict(env, FORIT_DICTATE_RELEASE_PHASE="sign",
+                                                 FORIT_SOURCE_COMMIT=commit)).returncode
+                return result
+            finally:
+                # Delivery failures and early sign checks occur between the two
+                # shell exit traps. Bind their failure to the prepared source.
+                ready.close()
+                source.close()
+                evidence = output / "forit-release"
+                if result and not (evidence / "release-evidence.log").exists():
+                    subprocess.run([sys.executable, "-I", "-B", "scripts/forit-release-evidence.py",
+                                    "--output", str(evidence), "--commit", commit, "--version", version,
+                                    "--build", build, "--exit-code", str(max(1, result))],
+                                   cwd=root, close_fds=True, check=True)
 
 
 if __name__ == "__main__":
@@ -116,5 +134,5 @@ if __name__ == "__main__":
         if len(sys.argv) != 2:
             raise ValueError
         sys.exit(release(sys.argv[1]))
-    except (OSError, ValueError, OverflowError):
+    except (OSError, ValueError, OverflowError, subprocess.CalledProcessError):
         sys.exit("Invalid or unavailable private company dictionary release input.")

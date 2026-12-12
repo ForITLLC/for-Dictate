@@ -180,7 +180,8 @@ final class SharedVocabularyService: ObservableObject {
     /// Previously captured recordings keep their original deadline and share withdrawal of the version.
     func setDistributionSnapshot(_ snapshot: SupportDictionaryPublication?, validity: PublicationValidity?) {
         let lease: CompanyVocabularyLease
-        if let snapshot, let current = companyProjection?.lease, distributionVersion == snapshot.version {
+        if let snapshot, let validity, validity.validUntil.timeIntervalSinceReferenceDate.isFinite,
+           let current = companyProjection?.lease, distributionVersion == snapshot.version {
             lease = current
         } else {
             companyProjection?.lease.invalidate()
@@ -194,15 +195,15 @@ final class SharedVocabularyService: ObservableObject {
 
     func setSuppressed(_ suppressed: Bool, term: String) throws {
         var next = preferences
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         next.suppressed.removeAll { $0 == key }
         if suppressed { next.suppressed.append(key) }
         try savePreferences(next)
     }
 
     func setOverride(source: String, spelling: String) throws {
-        let key = SharedVocabularyResolver.key(source)
-        guard catalog.terms.contains(where: { SharedVocabularyResolver.key($0) == key }) else {
+        let key = SharedVocabularyResolver.storageKey(source)
+        guard catalog.terms.contains(where: { SharedVocabularyResolver.storageKey($0) == key }) else {
             throw SharedVocabularyError.unknownSharedTerm
         }
         var next = preferences
@@ -213,7 +214,7 @@ final class SharedVocabularyService: ObservableObject {
 
     func resetPersonalChoice(for term: String) throws {
         var next = preferences
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         next.suppressed.removeAll { $0 == key }
         next.overrides.removeValue(forKey: key)
         try savePreferences(next)

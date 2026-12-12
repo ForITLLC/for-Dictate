@@ -53,7 +53,7 @@ print(json.dumps({
     "channel": "Developer ID notarized DMG", "nativeExecution": False, "upload": False,
     "requiredEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
     "outerOwner": "published for-dev mini-build.py; existing whole-job slot and Common lifecycle",
-    "tests": 192, "receipt": "build/forit-release/release-evidence.log",
+    "tests": 196, "receipt": "build/forit-release/release-evidence.log",
     "executionRequires": "reviewed common publication and current host capacity; no execution authorized by this plan"
 }, indent=2))
 PY
