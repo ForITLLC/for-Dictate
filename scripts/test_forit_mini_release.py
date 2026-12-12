@@ -110,6 +110,7 @@ def _validate_adapter(source):
         raise AssertionError("Adapter introduced an unguarded absolute command")
     allowed_execs = {
         "exec /usr/bin/python3 scripts/check-dictate-integrations.py --output build/forit-release/integration-tests",
+        'exec /usr/bin/python3 -I -S -B "${0%/*}/forit-package-dictionary-capability.py" "$BUILD"',
         "exec /bin/bash scripts/forit-release.sh",
     }
     for line in code.splitlines():
@@ -263,7 +264,7 @@ class MiniReleaseContractTests(unittest.TestCase):
         self.assertIs(plan["upload"], False)
         self.assertEqual(plan["tests"], 192)
         self.assertEqual(plan["channel"], "Developer ID notarized DMG")
-        self.assertEqual(plan["requiredEnvironment"], ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_COMPANY_DICTIONARY_INPUT_FD"])
+        self.assertEqual(plan["requiredEnvironment"], ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"])
         self.assertEqual([record["command"] for record in records], ["dirname", "git", "python3"])
         self.assertFalse((self.scripts.parent / "build").exists())
 

@@ -155,6 +155,20 @@ final class RecordingVocabularyTests: XCTestCase {
         let prompt = RecordingVocabulary(savedSnapshot: overridden).chatRequest(instructions: "", contextAndTranscript: "").userMessage
         XCTAssertTrue(prompt.contains("My Spelling"))
         XCTAssertFalse(prompt.contains("SyntheticCo"))
+
+        let varied = try company("Example  Studio")
+        func resolve(_ preferences: SharedVocabularyPreferences, _ personal: [String] = []) throws -> ResolvedVocabularySnapshot {
+            SharedVocabularyResolver.resolve(catalog: catalog, preferences: try preferences.validated(), personalWords: personal,
+                                             companySnapshot: varied, companyValidUntil: .distantFuture)
+        }
+        let hidden = try resolve(.init(suppressed: ["Example Studio"]))
+        XCTAssertFalse(hidden.words.contains("Example  Studio"))
+        XCTAssertEqual(hidden.companyCoverage.includedTermCount, 0)
+        let renamed = try resolve(.init(overrides: ["Example   Studio": "My Studio"]))
+        XCTAssertTrue(renamed.words.contains("My Studio"))
+        let personal = try resolve(.init(), ["Example Studio"])
+        XCTAssertEqual(personal.words.filter { $0.contains("Studio") }, ["Example Studio"])
+        XCTAssertEqual(personal.companyCoverage.includedTermCount, 0)
     }
 
     func testExactInternalCaseIsRestoredOnlyForDistinctiveCanonicals() {
@@ -348,6 +362,11 @@ final class RecordingVocabularyTests: XCTestCase {
             XCTAssertNil(response.enhancedText)
             XCTAssertEqual(response.textForDelivery, original)
             let entry = Transcription(text: original, duration: 1)
+            entry.enhancedText = "Prior successful edit"
+            entry.aiRequestUserMessage = "Prior request"
+            XCTAssertFalse(entry.replaceEnhancement(response))
+            XCTAssertEqual(entry.enhancedText, "Prior successful edit")
+            XCTAssertEqual(entry.aiRequestUserMessage, "Prior request")
             entry.recordEnhancement(response)
             XCTAssertEqual(entry.text, original)
             XCTAssertNil(entry.enhancedText)

@@ -91,6 +91,7 @@ struct CompanyDictionaryView: View {
                 ProgressView().controlSize(.small)
                 Text("Checking ForIT Support for company terms…")
             }
+            .accessibilityElement(children: .combine)
         case .unavailable:
             Label("Company terms are unavailable. Dictate will check ForIT Support again automatically.", systemImage: "icloud.slash")
         case .offline:

@@ -15,20 +15,21 @@ final class SupportCompanyDictionary: ObservableObject {
             .appendingPathComponent("io.forit.dictate/SupportPublication", isDirectory: true)
         return SupportCompanyDictionary(capability: bundledCapability(), directory: directory,
                                         transport: SupportCompanyDictionaryTransport(), publish: { snapshot, deadline in
-            SharedVocabularyService.shared.setDistributionSnapshot(snapshot, validUntil: deadline)
+            SharedVocabularyService.shared.setDistributionSnapshot(snapshot, validity: deadline)
         })
     }()
 
     @Published private(set) var state: State = .loading
     @Published private(set) var snapshot: SupportDictionaryPublication?
 
-    static let offlineLifetime: TimeInterval = 24 * 60 * 60
+    static let offlineLifetime = PublicationValidity.lifetime
+    private var validity: PublicationValidity?
     private let capability: String?
     private let binding: String?
     private let transport: any CompanyDictionaryTransport
     private let disk: DistributionCache?
     private let now: @Sendable () -> Date
-    private let publish: (SupportDictionaryPublication?, Date?) -> Void
+    private let publish: (SupportDictionaryPublication?, PublicationValidity?) -> Void
     private var cached: DistributionCache.Entry?
     private var didRestore = false
     private var reachable: Bool?
@@ -42,7 +43,7 @@ final class SupportCompanyDictionary: ObservableObject {
 
     init(capability: String?, directory: URL, transport: any CompanyDictionaryTransport,
          now: @escaping @Sendable () -> Date = { Date() },
-         publish: @escaping (SupportDictionaryPublication?, Date?) -> Void = { _, _ in }) {
+         publish: @escaping (SupportDictionaryPublication?, PublicationValidity?) -> Void = { _, _ in }) {
         self.capability = capability.flatMap { Self.validCapability($0) ? $0 : nil }
         binding = self.capability.map { DistributionCache.digest(Data($0.utf8)) }
         self.transport = transport
@@ -70,7 +71,9 @@ final class SupportCompanyDictionary: ObservableObject {
     }
 
     private static func validCapability(_ value: String) -> Bool {
-        value.hasPrefix("fspk_") && (32...4096).contains(value.utf8.count) && value.utf8.allSatisfy { (0x21...0x7e).contains($0) }
+        value.hasPrefix("fspk_") && (32...256).contains(value.utf8.count) && value.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+        }
     }
 
     private static func bundledCapability() -> String? {
@@ -127,7 +130,7 @@ final class SupportCompanyDictionary: ObservableObject {
             repeat {
                 recheckAfterFlight = false
                 await synchronize()
-            } while recheckAfterFlight && reachable != false && state != .ready
+            } while recheckAfterFlight && reachable != false
         }
         inFlight = task
         await task.value
@@ -135,6 +138,11 @@ final class SupportCompanyDictionary: ObservableObject {
 
     private func synchronize() async {
         guard let disk else { return }
+        // A second running copy must neither probe nor revive this owner's permit.
+        guard await disk.acquireOwnership() else {
+            state = .unavailable
+            return
+        }
         guard let capability, let binding else { await discard(); return }
         // Consume the durable offline permit before sending a request which could deny it.
         // After a crash or failed purge, an unvalidated copy cannot be rediscovered at launch.
@@ -208,20 +216,21 @@ final class SupportCompanyDictionary: ObservableObject {
     }
 
     private func isCurrent(_ entry: DistributionCache.Entry) -> Bool {
-        let age = now().timeIntervalSince(entry.checkedAt)
-        return age >= 0 && age < Self.offlineLifetime
+        let date = now()
+        let age = date.timeIntervalSince(entry.checkedAt)
+        return age >= 0 && age < Self.offlineLifetime && validity?.permits(date) != false
     }
 
     private func install(_ value: SupportDictionaryPublication, entry: DistributionCache.Entry, state: State) {
-        let deadline = entry.checkedAt.addingTimeInterval(Self.offlineLifetime)
-        publish(value, deadline)
+        let window = PublicationValidity(checkedAt: entry.checkedAt, now: now())
+        validity = window
+        publish(value, window)
         cached = entry
         snapshot = value
         self.state = state
         expiryTask?.cancel()
-        let wait = max(0, min(Self.offlineLifetime, deadline.timeIntervalSince(now())))
         expiryTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) } catch { return }
+            do { try await Task.sleep(until: window.deadline, clock: .continuous) } catch { return }
             await self?.expireIfNeeded()
         }
     }
@@ -258,6 +267,7 @@ final class SupportCompanyDictionary: ObservableObject {
     private func discard() async {
         expiryTask?.cancel()
         expiryTask = nil
+        validity = nil
         publish(nil, nil)
         cached = nil
         snapshot = nil
@@ -285,10 +295,30 @@ private actor DistributionCache {
 
     private let directory: URL
     private let file: URL
+    private var owner: Int32 = -1
 
     init(directory: URL) {
         self.directory = directory
         file = directory.appendingPathComponent("active-publication.plist")
+    }
+
+    deinit {
+        if owner >= 0 { _ = Darwin.close(owner) }
+    }
+
+    func acquireOwnership() -> Bool {
+        if owner >= 0 { return true }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { return false }
+        // This inode stays in place across atomic replacements and permit removal.
+        let url = directory.appendingPathComponent(".publication.lock")
+        owner = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            return Darwin.open(path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+        }
+        return owner >= 0
     }
 
     nonisolated static func digest(_ data: Data) -> String {
@@ -308,6 +338,7 @@ private actor DistributionCache {
     }
 
     func take() throws -> Entry? {
+        guard owner >= 0 else { throw CocoaError(.fileReadNoPermission) }
         let entry = load()
         try invalidate()
         return entry
@@ -333,6 +364,7 @@ private actor DistributionCache {
     }
 
     func save(_ entry: Entry) {
+        guard owner >= 0 else { return }
         do {
             let manager = FileManager.default
             try manager.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -353,6 +385,7 @@ private actor DistributionCache {
     }
 
     func clear() {
+        guard owner >= 0 else { return }
         try? invalidate()
     }
 }

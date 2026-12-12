@@ -20,6 +20,13 @@ for argument in "$@"; do
 done
 [[ ${GITHUB_ACTIONS:-false} != true ]] || fail 'Apple builds through GitHub Actions are retired'
 
+# Transfer control before even dirname, git or the host checks can inherit
+# the launcher's pipes. The supervisor re-enters with sanitized build stages.
+if [[ -n ${FORIT_DICTATE_CAPABILITY_READY_FD+x}${FORIT_DICTATE_CAPABILITY_INPUT_FD+x}${FORIT_DICTATE_CAPABILITY_FINGERPRINT+x} ]]; then
+  [[ $MODE == release ]] || fail 'private input is only accepted for a release'
+  exec /usr/bin/python3 -I -S -B "${0%/*}/forit-package-dictionary-capability.py" "$BUILD"
+fi
+
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO_ROOT"
 export FORIT_BUILD_NUMBER="$BUILD"
@@ -44,7 +51,7 @@ import json, sys
 print(json.dumps({
     "app": "for-Dictate", "commit": sys.argv[1], "platform": "macos", "build": sys.argv[2],
     "channel": "Developer ID notarized DMG", "nativeExecution": False, "upload": False,
-    "requiredEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_COMPANY_DICTIONARY_INPUT_FD"],
+    "requiredEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
     "outerOwner": "published for-dev mini-build.py; existing whole-job slot and Common lifecycle",
     "tests": 192, "receipt": "build/forit-release/release-evidence.log",
     "executionRequires": "reviewed common publication and current host capacity; no execution authorized by this plan"
@@ -61,4 +68,5 @@ if [[ $MODE == checks ]]; then
 fi
 [[ -n ${FORIT_CODESIGN_KEYCHAIN:-} ]] || fail 'supply the approved existing signing keychain path; this adapter does not provision one'
 [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]] || fail 'the shared release adapter requires notarization'
+[[ ${FORIT_DICTATE_RELEASE_PHASE:-} == prepare || ${FORIT_DICTATE_RELEASE_PHASE:-} == sign ]] || fail 'private launcher input required'
 exec /bin/bash scripts/forit-release.sh

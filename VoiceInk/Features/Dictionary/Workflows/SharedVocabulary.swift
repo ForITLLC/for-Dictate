@@ -122,11 +122,32 @@ struct CompanyVocabularyCoverage: Equatable, Sendable {
     var choiceOrCollisionExcludedTermCount: Int { activeTermCount - unsupportedTermCount - eligibleTermCount }
 }
 
+/// A recording keeps the remaining offline allowance at publication, including
+/// time spent asleep. A wall clock rollback cannot renew or extend it.
+struct PublicationValidity: Equatable, Sendable {
+    static let lifetime: TimeInterval = 24 * 60 * 60
+    let checkedAt: Date
+    let validUntil: Date
+    let deadline: ContinuousClock.Instant
+
+    init(checkedAt: Date, now: Date, instant: ContinuousClock.Instant = ContinuousClock().now) {
+        self.checkedAt = checkedAt
+        validUntil = checkedAt.addingTimeInterval(Self.lifetime)
+        let remaining = max(0, min(Self.lifetime, validUntil.timeIntervalSince(now)))
+        deadline = instant.advanced(by: .seconds(remaining))
+    }
+
+    func permits(_ date: Date, instant: ContinuousClock.Instant = ContinuousClock().now) -> Bool {
+        date >= checkedAt && date < validUntil && instant < deadline
+    }
+}
+
 struct ResolvedVocabularySnapshot: Equatable, Sendable {
     let revision: Int
     private let resolvedWords: [String]
     private let resolvedOmittedCount: Int
     private let companyValidUntil: Date?
+    private let validity: PublicationValidity?
     private let wordsWithoutCompany: [String]?
     private let omittedWithoutCompany: Int?
     private let companyLease: CompanyVocabularyLease?
@@ -138,6 +159,7 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
         revision: Int, words: [String], omittedCount: Int,
         companyValidUntil: Date? = nil, wordsWithoutCompany: [String]? = nil,
         omittedWithoutCompany: Int? = nil, companyLease: CompanyVocabularyLease? = nil,
+        validity: PublicationValidity? = nil,
         companyCoverage: CompanyVocabularyCoverage = .none, companyRules: CompanySpellingRules = .init(),
         includedCompanySources: Set<String> = []
     ) {
@@ -145,6 +167,7 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
         resolvedWords = words
         resolvedOmittedCount = omittedCount
         self.companyValidUntil = companyValidUntil
+        self.validity = validity
         self.wordsWithoutCompany = wordsWithoutCompany
         self.omittedWithoutCompany = omittedWithoutCompany
         self.companyLease = companyValidUntil == nil ? nil : (companyLease ?? CompanyVocabularyLease())
@@ -178,7 +201,8 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
 
     func permitsCompanyCorrection(at date: Date) -> Bool {
         guard let companyValidUntil else { return false }
-        return date < companyValidUntil && companyLease?.isValid == true
+        return companyValidUntil.timeIntervalSinceReferenceDate.isFinite && date < companyValidUntil
+            && validity?.permits(date) != false && companyLease?.isValid == true
     }
 
     func companyRules(at date: Date) -> CompanySpellingRules {
@@ -187,25 +211,19 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
     }
 
     func words(at date: Date) -> [String] {
-        guard let companyValidUntil else { return resolvedWords }
-        guard companyValidUntil.timeIntervalSinceReferenceDate.isFinite,
-            date < companyValidUntil, companyLease?.isValid == true
-        else { return wordsWithoutCompany ?? [] }
+        guard companyValidUntil != nil else { return resolvedWords }
+        guard permitsCompanyCorrection(at: date) else { return wordsWithoutCompany ?? [] }
         return resolvedWords
     }
 
     func omittedCount(at date: Date) -> Int {
-        guard let companyValidUntil else { return resolvedOmittedCount }
-        guard companyValidUntil.timeIntervalSinceReferenceDate.isFinite,
-            date < companyValidUntil, companyLease?.isValid == true
-        else { return omittedWithoutCompany ?? 0 }
+        guard companyValidUntil != nil else { return resolvedOmittedCount }
+        guard permitsCompanyCorrection(at: date) else { return omittedWithoutCompany ?? 0 }
         return resolvedOmittedCount
     }
 
     func companyCoverage(at date: Date) -> CompanyVocabularyCoverage {
-        guard let companyValidUntil, companyValidUntil.timeIntervalSinceReferenceDate.isFinite,
-            date < companyValidUntil, companyLease?.isValid == true
-        else { return .none }
+        guard permitsCompanyCorrection(at: date) else { return .none }
         return resolvedCompanyCoverage
     }
 
@@ -257,6 +275,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
     let activeTermCount: Int
     let unsupportedTermCount: Int
     let lease: CompanyVocabularyLease
+    let validity: PublicationValidity?
 
     init?(snapshot: CompanyDictionarySnapshot?, validUntil: Date?, lease: CompanyVocabularyLease = .init()) {
         guard let snapshot, let validUntil,
@@ -269,11 +288,13 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
         }
         self.validUntil = validUntil
         self.lease = lease
+        self.validity = nil
         activeTermCount = active.count
         unsupportedTermCount = active.count - terms.count
     }
 
-    init?(publication: SupportDictionaryPublication?, validUntil: Date?, lease: CompanyVocabularyLease = .init()) {
+    init?(publication: SupportDictionaryPublication?, validUntil: Date?, lease: CompanyVocabularyLease = .init(),
+          validity: PublicationValidity? = nil) {
         guard let publication, let validUntil, validUntil.timeIntervalSinceReferenceDate.isFinite else { return nil }
         terms = publication.terms.compactMap {
             Term(id: $0.id, canonical: $0.canonicalSpelling, spoken: $0.spokenForms,
@@ -281,6 +302,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
         }
         self.validUntil = validUntil
         self.lease = lease
+        self.validity = validity
         activeTermCount = publication.total
         unsupportedTermCount = activeTermCount - terms.count
     }
@@ -289,7 +311,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
 
 enum SharedVocabularyResolver {
     static func key(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             .precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX"))
     }
 
@@ -441,7 +463,7 @@ enum SharedVocabularyResolver {
         return .init(
             revision: resolved.revision, words: resolved.words, omittedCount: resolved.omittedCount,
             companyValidUntil: company.validUntil, wordsWithoutCompany: baseline.words,
-            omittedWithoutCompany: baseline.omittedCount, companyLease: company.lease,
+            omittedWithoutCompany: baseline.omittedCount, companyLease: company.lease, validity: company.validity,
             companyCoverage: coverage, companyRules: rules, includedCompanySources: includedSources
         )
     }

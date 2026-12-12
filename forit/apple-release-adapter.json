@@ -13,7 +13,7 @@
       }
     }
   },
-  "requiredInheritedEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_COMPANY_DICTIONARY_INPUT_FD"],
+  "requiredInheritedEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
   "existingSlot": "/Users/Shared/ci-runner/ci-runner-job-slot.sh",
   "existingGate": "/Users/Shared/forit-gate/mini-gate.sh",
   "nativeTests": 192,

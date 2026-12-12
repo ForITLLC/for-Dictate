@@ -294,7 +294,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
                                                  cache: SharedVocabularyCache())
         let dictionary = SupportCompanyDictionary(capability: "fspk_" + String(repeating: "x", count: 40),
                                                  directory: directory.appendingPathComponent("distribution"), transport: transport) { value, expiry in
-            vocabulary.setDistributionSnapshot(value, validUntil: expiry)
+            vocabulary.setDistributionSnapshot(value, validity: expiry)
         }
         if fixture != "loading" { await dictionary.refresh() }
         if fixture == "offline" {
@@ -322,7 +322,39 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         let originalID = rowPrefix + (snapshot.terms.first?.id ?? "")
         let changedID = rowPrefix + replacement.terms[0].id
         func visible(_ id: String) -> Bool { OwnUI.nodes().contains { $0.identifier == id } }
-        try await OwnUI.wait("company terms are the initial section") { visible("dictate.companyDictionary.status") }
+        func reads(_ id: String, _ expected: String) -> Bool {
+            OwnUI.nodes().contains { node in
+                guard node.identifier == id else { return false }
+                let value = OwnUI.object(node.element, "accessibilityValue") as? String
+                return node.label == expected || value == expected
+            }
+        }
+        func verifySummary(_ state: SupportCompanyDictionary.State) async throws {
+            let expected: String
+            switch state {
+            case .loading: expected = "Checking ForIT Support for company terms…"
+            case .unavailable: expected = "Company terms are unavailable. Dictate will check ForIT Support again automatically."
+            case .offline: expected = "Using the saved company terms. They may be out of date until ForIT Support is available."
+            case .ready: expected = "Synced with ForIT Support"
+            }
+            try await OwnUI.wait("accessible dictionary status matches the expected state") {
+                dictionary.state == state && reads("dictate.companyDictionary.status", expected)
+            }
+            if let total = dictionary.snapshot?.terms.count, total > 0 {
+                let count = vocabulary.companyCoverage.includedTermCount
+                let coverage = "\(count) of \(total) company terms included in your vocabulary"
+                try await OwnUI.wait("accessible coverage matches the resolved vocabulary") {
+                    reads("dictate.companyDictionary.coverage", coverage)
+                }
+            }
+            interactions.append(["name": "verified accessible status and coverage for \(state)", "status": "observed"])
+        }
+        switch fixture {
+        case "loading": try await verifySummary(.loading)
+        case "unavailable": try await verifySummary(.unavailable)
+        case "offline": try await verifySummary(.offline)
+        default: try await verifySummary(.ready)
+        }
         if ["full", "offline", "search", "observed-search", "longnames", "updated", "withdrawn", "navigation"].contains(fixture) {
             try await OwnUI.wait("company canonical spelling appears directly") { visible(originalID) }
             interactions.append(["name": "canonical spelling present on initial Dictionary section", "status": "observed"])
@@ -333,6 +365,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         if fixture == "updated" || fixture == "withdrawn" {
             await dictionary.refresh()
             try await OwnUI.wait("previous spelling leaves after a new distribution response") { !visible(originalID) }
+            try await verifySummary(fixture == "updated" ? .ready : .unavailable)
             if fixture == "updated" {
                 try await OwnUI.wait("updated canonical spelling appears") { visible(changedID) }
             } else {

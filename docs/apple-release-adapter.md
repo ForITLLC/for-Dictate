@@ -81,6 +81,27 @@ The core requires a clean checkout including untracked source, checks the exact
 staged HEAD, and retains the public-commit HTTP check formerly in the workflow.
 This public-source API read does not schedule builds through GitHub Actions.
 
+## Private distribution input
+
+The launcher passes two pipe descriptors in `FORIT_DICTATE_CAPABILITY_READY_FD`
+and `FORIT_DICTATE_CAPABILITY_INPUT_FD` and pins the first 12 lowercase SHA-256
+digits in `FORIT_DICTATE_CAPABILITY_FINGERPRINT`. The adapter transfers control
+to its Python supervisor before the first host command. The supervisor removes
+all three variables, disables core dumps and keeps the pipes out of child
+processes. Planning and standalone checks take no private input.
+
+The prepare stage must finish the build and verify the app before the supervisor
+writes `DICTATE-CAPABILITY-READY-1` plus LF and closes the ready pipe. The
+launcher has 90 seconds to deliver one frame with a four-byte big-endian length,
+32 to 256 ASCII bytes and EOF. The supervisor verifies the product key format
+and pinned digest, closes the input and writes the grant directly into the
+staged app's Resources. The signing stage runs only after that succeeds.
+Failure ends this attempt. There is no host-file or key-value fallback.
+
+The resulting DMG contains a revocable dictionary-only grant. Keep it in the
+private distribution channel. Retained evidence excludes the app resource,
+raw private input and temporary notarization archive.
+
 ## Required checks and retained evidence
 
 The release keeps this sequence: exact 192 synthetic tests and a genuine producer

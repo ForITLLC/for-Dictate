@@ -178,7 +178,7 @@ final class SharedVocabularyService: ObservableObject {
 
     /// A successful revalidation of identical Support content extends eligibility for new recordings.
     /// Previously captured recordings keep their original deadline and share withdrawal of the version.
-    func setDistributionSnapshot(_ snapshot: SupportDictionaryPublication?, validUntil: Date?) {
+    func setDistributionSnapshot(_ snapshot: SupportDictionaryPublication?, validity: PublicationValidity?) {
         let lease: CompanyVocabularyLease
         if let snapshot, let current = companyProjection?.lease, distributionVersion == snapshot.version {
             lease = current
@@ -187,7 +187,8 @@ final class SharedVocabularyService: ObservableObject {
             lease = .init()
         }
         distributionVersion = snapshot?.version
-        companyProjection = CompanyVocabularyProjection(publication: snapshot, validUntil: validUntil, lease: lease)
+        companyProjection = CompanyVocabularyProjection(publication: snapshot, validUntil: validity?.validUntil,
+                                                         lease: lease, validity: validity)
         publishSnapshot()
     }
 

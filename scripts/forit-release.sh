@@ -64,11 +64,15 @@ fi
 security find-identity -v -p codesigning "$FORIT_CODESIGN_KEYCHAIN" | grep -q "$FORIT_CODESIGN_IDENTITY" \
   || fail "identity $FORIT_CODESIGN_IDENTITY is not in $FORIT_CODESIGN_KEYCHAIN"
 
-# Only the descriptor number is metadata. The reader consumes the private input
-# once at packaging and writes the validated resource directly into the app.
-[[ ${FORIT_COMPANY_DICTIONARY_INPUT_FD:-} =~ ^[0-9]+$ ]] || fail 'private dictionary input descriptor unavailable'
-(( FORIT_COMPANY_DICTIONARY_INPUT_FD >= 3 )) || fail 'invalid private dictionary input descriptor'
-: <&"$FORIT_COMPANY_DICTIONARY_INPUT_FD" || fail 'private dictionary input descriptor is closed'
+# Only the supervisor owns the capability descriptors and the staging directory.
+WORK=${FORIT_DICTATE_RELEASE_WORK:?private release staging is required}
+[[ $WORK == "$REPO_ROOT/build/".forit-distribution.*/payload && ${WORK#"$REPO_ROOT/build/"} =~ ^\.forit-distribution\.[a-zA-Z0-9_-]+/payload$ ]] || fail 'invalid release staging directory'
+[[ -d $WORK && ! -L $WORK && ! -L ${WORK%/*} ]] || fail 'release staging unavailable'
+STAGE="$WORK/image"
+DMG="$WORK/$BASENAME.dmg"
+APP="$STAGE/$APP_NAME.app"
+INFO="$APP/Contents/Info.plist"
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
 
 # Keep the former workflow's GPL public-source check in the app-owned path,
 # including builds staged from the private mirror.
@@ -76,11 +80,6 @@ public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' 
   "https://api.github.com/repos/ForITLLC/for-Dictate/commits/$COMMIT")
 [[ $public_status == 200 ]] || fail "source commit is not available in the public fork (HTTP $public_status)"
 
-rm -rf "$OUT" "$DERIVED"
-mkdir -p "$OUT"
-WORK=$(mktemp -d "$REPO_ROOT/build/.forit-distribution.XXXXXXXX")
-STAGE="$WORK/image"
-DMG="$WORK/$BASENAME.dmg"
 finish() {
   local result=$?
   trap - EXIT
@@ -95,6 +94,9 @@ finish() {
   exit "$result"
 }
 trap finish EXIT
+if [[ ${FORIT_DICTATE_RELEASE_PHASE:-} == prepare ]]; then
+rm -rf "$OUT" "$DERIVED"
+mkdir -p "$OUT"
 mkdir "$STAGE"
 { "$FORIT_XCODEBUILD" -version; /usr/bin/xcrun --show-sdk-version; } > "$OUT/toolchain.log" 2>&1
 
@@ -170,11 +172,8 @@ grep -q '\*\* BUILD SUCCEEDED \*\*' "$OUT/xcodebuild.log" || fail "xcodebuild di
 
 BUILT_APP="$DERIVED/Build/Products/Release/VoiceInk.app"
 [[ -d $BUILT_APP ]] || fail "built app not found at $BUILT_APP"
-APP="$STAGE/$APP_NAME.app"
 ditto "$BUILT_APP" "$APP"
 
-INFO="$APP/Contents/Info.plist"
-plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" ]] || fail "bundle id is $(plist CFBundleIdentifier), expected $BUNDLE_ID"
 [[ $(plist CFBundleShortVersionString) == "$VERSION" ]] || fail "version is $(plist CFBundleShortVersionString), expected $VERSION"
 [[ $(plist CFBundleVersion) == "$BUILD" ]] || fail "build is $(plist CFBundleVersion), expected $BUILD"
@@ -189,10 +188,14 @@ if /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$INFO" >/dev/null 2>&1; then
   fail "Info.plist still has a Sparkle feed (SUFeedURL)"
 fi
 
-# The private release host supplies the app-only Support grant. Validate and copy
-# only its dictionary fields before signing, without writing the grant to logs.
-/usr/bin/python3 scripts/forit-package-dictionary-capability.py \
-  "$APP/Contents/Resources" <&"$FORIT_COMPANY_DICTIONARY_INPUT_FD"
+# Only a successful prepare allows the supervisor to request the grant.
+trap - EXIT
+exit 0
+fi
+
+[[ ${FORIT_DICTATE_RELEASE_PHASE:-} == sign ]] || fail 'invalid release phase'
+[[ -s "$APP/Contents/Resources/ForITCompanyDictionaryCapability.plist" ]] || fail 'missing dictionary resource'
+[[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" && $(plist CFBundleVersion) == "$BUILD" ]] || fail 'app changed between stages'
 
 # --- Sign every nested piece of code, deepest first, then the app. ---
 sign() {

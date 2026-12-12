@@ -69,6 +69,12 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         await client.refresh()
         let captured = cache.snapshot
         XCTAssertEqual(client.snapshot?.terms.first?.observedSpokenForms, ["sample spelling"])
+        XCTAssertFalse(captured.words(at: Date().addingTimeInterval(-60)).contains("ExampleAgent"))
+        let checked = Date(), start = ContinuousClock().now
+        let almostExpired = checked.addingTimeInterval(PublicationValidity.lifetime - 1)
+        let window = PublicationValidity(checkedAt: checked, now: almostExpired, instant: start)
+        XCTAssertTrue(window.permits(almostExpired, instant: start))
+        XCTAssertFalse(window.permits(checked.addingTimeInterval(60), instant: start.advanced(by: .seconds(1))))
         let etag = try XCTUnwrap(client.snapshot?.version)
         await feed.queue(.init(status: 304, headers: ["ETag": etag], body: Data()))
         await client.refresh()
@@ -90,19 +96,23 @@ final class SupportCompanyDictionaryTests: XCTestCase {
     func testDenialImmediatelyWithdrawsAccessAndErasesOfflineCopy() async throws {
         let directory = directory(), feed = Feed(), cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
-        let client = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: directory,
-                                              transport: feed, publish: service.setDistributionSnapshot)
-        await feed.queue(try response("SyntheticTerm"))
-        await client.refresh()
-        let captured = cache.snapshot
-        await feed.queue(.init(status: 403, headers: [:], body: Data()))
-        await client.refresh()
-        XCTAssertEqual(client.state, .unavailable)
-        XCTAssertNil(client.snapshot)
-        XCTAssertFalse(captured.words.contains("SyntheticTerm"))
+        do {
+            let client = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: directory,
+                                                  transport: feed, publish: service.setDistributionSnapshot)
+            await feed.queue(try response("SyntheticTerm"))
+            await client.refresh()
+            let captured = cache.snapshot
+            await feed.queue(.init(status: 403, headers: [:], body: Data()))
+            await client.refresh()
+            XCTAssertEqual(client.state, .unavailable)
+            XCTAssertNil(client.snapshot)
+            XCTAssertFalse(captured.words.contains("SyntheticTerm"))
+        }
         let restarted = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: directory, transport: feed)
         await restarted.refresh()
         XCTAssertNil(restarted.snapshot)
+        let attempts = await feed.requests
+        XCTAssertEqual(attempts.count, 3)
     }
 
     func testOfflineCacheIsFiniteAndBoundToThisDistributionCredential() async throws {
@@ -112,23 +122,36 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             ("second", 600.0, false), ("first", -60.0, false)
         ] {
             let url = directory()
-            let first = SupportCompanyDictionary(capability: Self.grant("first"), directory: url, transport: feed, now: { created })
-            await feed.queue(try response("OfflineExample"))
-            await first.refresh()
+            let before = await feed.requests.count
+            do {
+                let first = SupportCompanyDictionary(capability: Self.grant("first"), directory: url, transport: feed, now: { created })
+                await feed.queue(try response("OfflineExample"))
+                await first.refresh()
+                let contender = SupportCompanyDictionary(capability: Self.grant("first"), directory: url, transport: feed)
+                await contender.refresh()
+                XCTAssertEqual(contender.state, .unavailable)
+                XCTAssertNil(contender.snapshot)
+                XCTAssertEqual(first.state, .ready)
+            }
             let next = SupportCompanyDictionary(capability: Self.grant(capability), directory: url, transport: feed,
                                                 now: { created.addingTimeInterval(elapsed) })
             await next.refresh()
             XCTAssertEqual(next.state, available ? .offline : .unavailable)
             XCTAssertEqual(next.snapshot != nil, available)
+            let after = await feed.requests.count
+            XCTAssertEqual(after - before, 2, "Only the original owner and its successor may probe")
         }
     }
 
     func testMissingCapabilityCannotUseCacheOrMakeARequest() async throws {
         let url = directory(), feed = Feed()
-        let first = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: url, transport: feed)
-        await feed.queue(try response("PrivateExample"))
-        await first.refresh()
-        for invalid in [nil, "fspk_short", "fsak_" + String(repeating: "x", count: 32)] {
+        do {
+            let first = SupportCompanyDictionary(capability: Self.grant("synthetic"), directory: url, transport: feed)
+            await feed.queue(try response("PrivateExample"))
+            await first.refresh()
+        }
+        for invalid in [nil, "fspk_short", "fsak_" + String(repeating: "x", count: 32),
+                        Self.grant("bad+suffix"), "fspk_" + String(repeating: "x", count: 252)] {
             let next = SupportCompanyDictionary(capability: invalid, directory: url, transport: feed)
             await next.refresh()
             XCTAssertEqual(next.state, .unavailable)
@@ -136,6 +159,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         }
         let requests = await feed.requests
         XCTAssertEqual(requests.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.appendingPathComponent("active-publication.plist").path))
     }
 
     func testPartialEditableInactiveAndConflictingRepresentationsFailClosed() async throws {
@@ -157,25 +181,29 @@ final class SupportCompanyDictionaryTests: XCTestCase {
 
     func testInaccessiblePermitBlocksProbeUntilItCanBeConsumed() async throws {
         let url = directory(), feed = Feed(), grant = Self.grant("lookup")
-        let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
-        await feed.queue(try response("PriorExample"))
-        await client.refresh()
-        XCTAssertEqual(client.state, .ready)
-        await feed.queue(.init(status: 403, headers: [:], body: Data()))
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
-        await client.refresh()
-        let blocked = await feed.requests
-        XCTAssertEqual(blocked.count, 1)
-        XCTAssertNil(client.snapshot)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-        await client.refresh()
-        let denied = await feed.requests
-        XCTAssertEqual(denied.count, 2)
-        XCTAssertNil(client.snapshot)
+        do {
+            let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+            await feed.queue(try response("PriorExample"))
+            await client.refresh()
+            XCTAssertEqual(client.state, .ready)
+            await feed.queue(.init(status: 403, headers: [:], body: Data()))
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+            await client.refresh()
+            let blocked = await feed.requests
+            XCTAssertEqual(blocked.count, 1)
+            XCTAssertNil(client.snapshot)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            await client.refresh()
+            let denied = await feed.requests
+            XCTAssertEqual(denied.count, 2)
+            XCTAssertNil(client.snapshot)
+        }
         let next = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
         await next.refresh()
         XCTAssertNil(next.snapshot)
+        let attempts = await feed.requests
+        XCTAssertEqual(attempts.count, 3)
     }
 
     func testExpiryDuringRevalidationRetriesOnceWithoutRevivingTheRecording() async throws {
@@ -209,33 +237,38 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             let requests = await feed.requests
             XCTAssertEqual(requests.map(\.etag), [nil, etag, nil])
             XCTAssertEqual(client.state, succeeds ? .ready : .unavailable)
-            XCTAssertEqual(cache.snapshot.words.contains("LeaseExample"), succeeds)
+            let simulatedNow = clock.withLock { $0 }
+            XCTAssertEqual(cache.snapshot.words(at: simulatedNow).contains("LeaseExample"), succeeds)
             XCTAssertFalse(captured.words.contains("LeaseExample"))
         }
     }
 
     func testOfflinePermitIsConsumedBeforeDenialCanLeaveAnUnwritableCache() async throws {
         let url = directory(), feed = Feed(), grant = Self.grant("cache")
-        let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
-        await feed.queue(try response("TransientExample"))
-        await client.refresh()
-        let file = url.appendingPathComponent("active-publication.plist")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
-        await feed.hold()
-        let request = Task { await client.refresh() }
-        await feed.waitForRequest()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
-        await feed.release(.init(status: 403, headers: [:], body: Data()))
-        await request.value
+        do {
+            let client = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
+            await feed.queue(try response("TransientExample"))
+            await client.refresh()
+            let file = url.appendingPathComponent("active-publication.plist")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            await feed.hold()
+            let request = Task { await client.refresh() }
+            await feed.waitForRequest()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+            await feed.release(.init(status: 403, headers: [:], body: Data()))
+            await request.value
+        }
         let next = SupportCompanyDictionary(capability: grant, directory: url, transport: feed)
         await next.refresh()
         XCTAssertNil(next.snapshot)
         XCTAssertEqual(next.state, .unavailable)
+        let attempts = await feed.requests
+        XCTAssertEqual(attempts.count, 3)
     }
 
-    func testNetworkRecoveryDuringFailingReadQueuesOneImmediateRecheck() async throws {
+    func testNetworkChangesDuringFlightQueueOneImmediateRecheck() async throws {
         let feed = Feed(), client = SupportCompanyDictionary(capability: Self.grant("network"),
                                                              directory: directory(), transport: feed)
         await feed.queue(try response("PriorExample"))
@@ -255,6 +288,27 @@ final class SupportCompanyDictionaryTests: XCTestCase {
         XCTAssertEqual(requests.count, 3)
         XCTAssertEqual(client.state, .ready)
         XCTAssertEqual(client.snapshot?.terms.first?.canonicalSpelling, "RenewedExample")
+
+        for status in [200, 304] {
+            let changing = Feed()
+            let reading = SupportCompanyDictionary(capability: Self.grant("path"), directory: directory(), transport: changing)
+            let initial = try response("CurrentExample")
+            await changing.queue(initial)
+            await reading.networkChanged(isSatisfied: true)
+            await changing.hold()
+            let active = Task { await reading.refresh() }
+            await changing.waitForRequest()
+            await changing.queue(.init(status: 403, headers: [:], body: Data()))
+            let change = Task { await reading.networkChanged(isSatisfied: true) }
+            await Task.yield()
+            await changing.release(status == 200 ? initial : .init(status: 304, headers: initial.headers, body: Data()))
+            await active.value
+            await change.value
+            let records = await changing.requests
+            XCTAssertEqual(records.count, 3)
+            XCTAssertEqual(reading.state, .unavailable)
+            XCTAssertNil(reading.snapshot)
+        }
     }
 
     func testCompanySearchKeepsAllMatchesAndPrioritizesTheExactSpelling() throws {

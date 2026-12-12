@@ -106,14 +106,18 @@ final class HistoryDetailActions: ObservableObject {
 
         Task {
             do {
-                transcription.aiEnhancementModelName =
-                    configuration.modelName ?? configuration.provider?.defaultModel
-                transcription.promptName = configuration.prompt?.title
                 let result = try await enhancementService.enhance(
                     transcription.text,
                     configuration: configuration
                 )
-                transcription.recordEnhancement(result.response)
+                guard transcription.replaceEnhancement(result.response) else {
+                    work = nil
+                    NotificationManager.shared.showNotification(
+                        title: String(localized: "Company dictionary changed. Your previous transcript was kept."),
+                        type: .warning, duration: 3.0
+                    )
+                    return
+                }
                 transcription.aiEnhancementModelName =
                     configuration.modelName ?? configuration.provider?.defaultModel
                 transcription.promptName = result.promptName ?? configuration.prompt?.title
@@ -136,11 +140,9 @@ final class HistoryDetailActions: ObservableObject {
                     return
                 }
                 work = nil
-                let keptOriginal = transcription.enhancedText == nil
                 NotificationManager.shared.showNotification(
-                    title: keptOriginal ? String(localized: "Company dictionary changed. Original transcript kept.")
-                                        : String(localized: "Re-enhancement successful"),
-                    type: keptOriginal ? .warning : .success,
+                    title: String(localized: "Re-enhancement successful"),
+                    type: .success,
                     duration: 1.0
                 )
             } catch {
