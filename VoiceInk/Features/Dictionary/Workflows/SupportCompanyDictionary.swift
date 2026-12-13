@@ -450,7 +450,10 @@ private actor DistributionCache {
     private func excludeOwnedDirectoryFromBackup() throws {
         // Keep the file reference for the mutation. A path URL could be
         // redirected to an unrelated directory between validation and use.
-        guard let reference = CFURLCreateFileReferenceURL(nil, directory as CFURL, nil)?.takeRetainedValue(),
+        // Resolve it from a new URL: the stored one keeps the file identity
+        // it first read, so a replaced directory would be refused forever.
+        let current = URL(fileURLWithPath: directory.path, isDirectory: true)
+        guard let reference = CFURLCreateFileReferenceURL(nil, current as CFURL, nil)?.takeRetainedValue(),
               identitiesMatch()
         else { throw CocoaError(.fileWriteNoPermission) }
         try PublicationBackup.exclude(reference, folder: folder, sibling: lockFile)

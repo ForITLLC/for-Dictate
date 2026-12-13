@@ -322,17 +322,23 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             try URL(fileURLWithPath: url.path, isDirectory: true)
                 .resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
         }
+        // A reused URL keeps the file identity it first read. Resolve each
+        // reference from a new URL so it names what is at the path now.
+        func reference(_ url: URL) throws -> CFURL {
+            let current = URL(fileURLWithPath: url.path, isDirectory: true)
+            return try XCTUnwrap(CFURLCreateFileReferenceURL(nil, current as CFURL, nil)?.takeRetainedValue())
+        }
         let original = try exclusion(replacement)
         // Resolve a reference to the substitute, then restore the original path.
         try manager.moveItem(at: path, to: moved)
         try manager.moveItem(at: replacement, to: path)
-        let substitute = try XCTUnwrap(CFURLCreateFileReferenceURL(nil, path as CFURL, nil)?.takeRetainedValue())
+        let substitute = try reference(path)
         try manager.moveItem(at: path, to: replacement)
         try manager.moveItem(at: moved, to: path)
         XCTAssertThrowsError(try PublicationBackup.exclude(substitute, folder: fd, sibling: witness))
         XCTAssertEqual(try exclusion(replacement), original)
         // A reference to the held object still targets it after a rename.
-        let owned = try XCTUnwrap(CFURLCreateFileReferenceURL(nil, path as CFURL, nil)?.takeRetainedValue())
+        let owned = try reference(path)
         try manager.moveItem(at: path, to: moved)
         try manager.moveItem(at: replacement, to: path)
         try PublicationBackup.exclude(owned, folder: fd, sibling: witness)
