@@ -175,7 +175,7 @@ final class VoiceInkRefineService: ObservableObject {
         }
     }
 
-    func enhance(transcript: String, vocabulary: RecordingVocabulary) async throws -> String {
+    func enhance(transcript: String, vocabulary: RecordingVocabulary) async throws -> (String, PreparedEnhancementRequest) {
         guard availability == .available else {
             throw VoiceInkRefineError.unavailable(model)
         }
@@ -183,10 +183,10 @@ final class VoiceInkRefineService: ObservableObject {
             throw VoiceInkRefineError.modelNotDownloaded(model)
         }
 
+        let instructions = model.systemPrompt
         return try await Self.inferenceClient.enhance(
-            transcript: transcript,
             modelDirectory: snapshotURL,
-            systemPrompt: vocabulary.enhancementPrompt(instructions: model.systemPrompt)
+            prepareRequest: { vocabulary.refineRequest(instructions: instructions, transcript: transcript) }
         )
     }
 

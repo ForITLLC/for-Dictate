@@ -41,7 +41,6 @@ fail() { printf 'forit-release: %s\n' "$*" >&2; exit 1; }
 [[ -n $VERSION ]] || fail "forit/VERSION is empty"
 [[ $BUILD =~ ^[1-9][0-9]*$ ]] || fail "build number must be a positive integer"
 [[ ${FORIT_GATE_RUN:-} == /* && -f $FORIT_GATE_RUN/lane ]] || fail "an active inherited Common gate run is required"
-[[ -z $(git status --porcelain --untracked-files=all) ]] || fail "source is modified or has untracked files; a shipped build must match a commit"
 [[ -z ${FORIT_SOURCE_COMMIT:-} || $FORIT_SOURCE_COMMIT == "$COMMIT" ]] || fail "source commit does not match the staged checkout"
 
 # The outer launcher owns the existing slot and gate lifecycle. Use the installed wrapper;
@@ -64,6 +63,34 @@ fi
 security find-identity -v -p codesigning "$FORIT_CODESIGN_KEYCHAIN" | grep -q "$FORIT_CODESIGN_IDENTITY" \
   || fail "identity $FORIT_CODESIGN_IDENTITY is not in $FORIT_CODESIGN_KEYCHAIN"
 
+# Only the supervisor owns the capability descriptors and the staging directory.
+WORK=${FORIT_DICTATE_RELEASE_WORK:?private release staging is required}
+[[ $WORK == "$REPO_ROOT/build/".forit-distribution.*/payload && ${WORK#"$REPO_ROOT/build/"} =~ ^\.forit-distribution\.[a-zA-Z0-9_-]+/payload$ ]] || fail 'invalid release staging directory'
+[[ -d $WORK && ! -L $WORK && ! -L ${WORK%/*} ]] || fail 'release staging unavailable'
+STAGE="$WORK/image"
+DMG="$WORK/$BASENAME.dmg"
+APP="$STAGE/$APP_NAME.app"
+INFO="$APP/Contents/Info.plist"
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
+
+finish() {
+  local result=$?
+  trap - EXIT
+  if ! /usr/bin/python3 scripts/forit-release-evidence.py --output "$OUT" --commit "$COMMIT" \
+      --build "$BUILD" --version "$VERSION" --exit-code "$result"; then
+    (( result != 0 )) || result=1
+  fi
+  rm -rf "$WORK"
+  if (( result != 0 )); then
+    rm -f "$OUT/$BASENAME.dmg" "$OUT/$BASENAME.dmg.sha256"
+  fi
+  exit "$result"
+}
+RESOLVED=VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+trap finish EXIT
+if [[ ${FORIT_DICTATE_RELEASE_PHASE:-} == prepare ]]; then
+changes=$(git status --porcelain --untracked-files=all)
+[[ -z $changes ]] || fail "source is modified or has untracked files; a shipped build must match a commit"
 # Keep the former workflow's GPL public-source check in the app-owned path,
 # including builds staged from the private mirror.
 public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' \
@@ -72,18 +99,7 @@ public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' 
 
 rm -rf "$OUT" "$DERIVED"
 mkdir -p "$OUT"
-STAGE=""
-finish() {
-  local result=$?
-  trap - EXIT
-  if ! /usr/bin/python3 scripts/forit-release-evidence.py --output "$OUT" --commit "$COMMIT" \
-      --build "$BUILD" --version "$VERSION" --exit-code "$result"; then
-    (( result != 0 )) || result=1
-  fi
-  [[ -z $STAGE ]] || rm -rf "$STAGE"
-  exit "$result"
-}
-trap finish EXIT
+mkdir "$STAGE"
 { "$FORIT_XCODEBUILD" -version; /usr/bin/xcrun --show-sdk-version; } > "$OUT/toolchain.log" 2>&1
 
 # Synthetic checks compile the actual new Foundation helpers without launching
@@ -121,6 +137,7 @@ PKG_ARGS=(
   -scheme VoiceInk
   -derivedDataPath "$DERIVED"
   -packageAuthorizationProvider netrc
+  -onlyUsePackageVersionsFromResolvedFile
 )
 
 log "Resolving Swift packages"
@@ -130,10 +147,19 @@ grep -E '^(build-slot |error:|.*: error:)' "$OUT/resolve.log" || true
 (( rc != 124 )) || exit 124
 (( rc == 0 )) || fail "package resolution failed ($rc; see resolve.log)"
 # Preserve genuine SDK resolution for release evidence; subsequent compilation must use it.
-RESOLVED=VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 [[ -f $RESOLVED ]] || fail "SDK resolver did not leave the canonical Package.resolved"
+# Xcode may rewrite format metadata. Never accept a change to a shipping pin.
+/usr/bin/python3 - "$RESOLVED" "$COMMIT" <<'PYCODE'
+import json, pathlib, subprocess, sys
+path, commit = sys.argv[1:]
+original = subprocess.check_output(["git", "show", commit + ":" + path])
+def pins(blob):
+    rows = json.loads(blob)["pins"]
+    return sorted(json.dumps(row, sort_keys=True) for row in rows)
+if pins(original) != pins(pathlib.Path(path).read_bytes()):
+    raise SystemExit("Package resolution changed shipping pins")
+PYCODE
 cp "$RESOLVED" "$OUT/Package.resolved"
-PKG_ARGS+=(-onlyUsePackageVersionsFromResolvedFile)
 
 # --- Build, unsigned: signing happens below, inside-out, with the job keychain named explicitly. ---
 log "Building $APP_NAME $VERSION ($BUILD) from $COMMIT"
@@ -158,11 +184,8 @@ grep -q '\*\* BUILD SUCCEEDED \*\*' "$OUT/xcodebuild.log" || fail "xcodebuild di
 
 BUILT_APP="$DERIVED/Build/Products/Release/VoiceInk.app"
 [[ -d $BUILT_APP ]] || fail "built app not found at $BUILT_APP"
-APP="$OUT/$APP_NAME.app"
 ditto "$BUILT_APP" "$APP"
 
-INFO="$APP/Contents/Info.plist"
-plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" ]] || fail "bundle id is $(plist CFBundleIdentifier), expected $BUNDLE_ID"
 [[ $(plist CFBundleShortVersionString) == "$VERSION" ]] || fail "version is $(plist CFBundleShortVersionString), expected $VERSION"
 [[ $(plist CFBundleVersion) == "$BUILD" ]] || fail "build is $(plist CFBundleVersion), expected $BUILD"
@@ -176,6 +199,19 @@ PY
 if /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$INFO" >/dev/null 2>&1; then
   fail "Info.plist still has a Sparkle feed (SUFeedURL)"
 fi
+
+# Only a successful prepare allows the supervisor to request the grant.
+printf '%s\n%s\n' "$COMMIT" "$VERSION" > "$WORK/prepared"
+trap - EXIT
+exit 0
+fi
+
+[[ ${FORIT_DICTATE_RELEASE_PHASE:-} == sign ]] || fail 'invalid release phase'
+changes=$(git status --porcelain --untracked-files=all -- . ":(exclude)$RESOLVED")
+[[ -z $changes ]] || fail 'source changed during preparation'
+cmp -s "$RESOLVED" "$OUT/Package.resolved" || fail 'resolved pins changed after preparation'
+[[ -s "$APP/Contents/Resources/ForITCompanyDictionaryCapability.plist" ]] || fail 'missing dictionary resource'
+[[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" && $(plist CFBundleVersion) == "$BUILD" ]] || fail 'app changed between stages'
 
 # --- Sign every nested piece of code, deepest first, then the app. ---
 sign() {
@@ -230,9 +266,9 @@ notarize() {
 }
 
 if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
-  ditto -c -k --keepParent "$APP" "$OUT/app-for-notary.zip"
-  notarize "$OUT/app-for-notary.zip" app
-  rm -f "$OUT/app-for-notary.zip"
+  ditto -c -k --keepParent "$APP" "$WORK/app-for-notary.zip"
+  notarize "$WORK/app-for-notary.zip" app
+  rm -f "$WORK/app-for-notary.zip"
   xcrun stapler staple "$APP" > "$OUT/stapler-app.log" 2>&1
   xcrun stapler validate "$APP" >> "$OUT/stapler-app.log" 2>&1
   spctl -a -t execute -vv "$APP" 2>&1 | tee "$OUT/spctl-app.txt"
@@ -240,11 +276,8 @@ fi
 
 # --- DMG ---
 log "Packaging $BASENAME.dmg"
-STAGE=$(mktemp -d "$OUT/dmg-stage.XXXXXX")
-ditto "$APP" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
 cp LICENSE "$STAGE/LICENSE (GPLv3).txt"
-DMG="$OUT/$BASENAME.dmg"
 hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
 codesign --force --timestamp --keychain "$FORIT_CODESIGN_KEYCHAIN" --sign "$FORIT_CODESIGN_IDENTITY" "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
@@ -254,6 +287,7 @@ if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
   xcrun stapler validate "$DMG" >> "$OUT/stapler-dmg.log" 2>&1
   spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1 | tee "$OUT/spctl-dmg.txt"
 fi
+mv "$DMG" "$OUT/$BASENAME.dmg"
 (cd "$OUT" && shasum -a 256 "$BASENAME.dmg" > "$BASENAME.dmg.sha256")
 
 cat > "$OUT/SOURCE.txt" <<EOF
@@ -264,5 +298,4 @@ License: GNU General Public License v3.0 (LICENSE). ForIT Dictate is ForIT's bui
 Prakash Joshi Pax (https://github.com/Beingpax/VoiceInk). The complete source for this build, including this
 script, is at the commit above.
 EOF
-rm -rf "$APP"
-log "Done: $DMG"
+log "Done: $OUT/$BASENAME.dmg"

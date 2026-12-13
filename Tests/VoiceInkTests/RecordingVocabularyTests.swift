@@ -148,6 +148,50 @@ final class RecordingVocabularyTests: XCTestCase {
             preferences: .init(suppressed: ["SyntheticCo"]), personalWords: [],
             companySnapshot: row, companyValidUntil: .distantFuture)
         XCTAssertEqual(RecordingVocabulary(savedSnapshot: suppressed).finalizeCompanySpelling(phrase), phrase)
+        XCTAssertFalse(RecordingVocabulary(savedSnapshot: suppressed).chatRequest(instructions: "", contextAndTranscript: "").userMessage.contains("SyntheticCo"))
+        let choices = try SharedVocabularyPreferences(overrides: ["SyntheticCo": "My Spelling"]).validated()
+        let overridden = SharedVocabularyResolver.resolve(catalog: catalog, preferences: choices, personalWords: [],
+            companySnapshot: row, companyValidUntil: .distantFuture)
+        let prompt = RecordingVocabulary(savedSnapshot: overridden).chatRequest(instructions: "", contextAndTranscript: "").userMessage
+        XCTAssertTrue(prompt.contains("My Spelling"))
+        XCTAssertFalse(prompt.contains("SyntheticCo"))
+
+        let varied = try company("Example  Studio")
+        func resolve(_ preferences: SharedVocabularyPreferences, _ personal: [String] = []) throws -> ResolvedVocabularySnapshot {
+            SharedVocabularyResolver.resolve(catalog: catalog, preferences: try preferences.validated(), personalWords: personal,
+                                             companySnapshot: varied, companyValidUntil: .distantFuture)
+        }
+        let hidden = try resolve(.init(suppressed: ["Example Studio"]))
+        XCTAssertFalse(hidden.words.contains("Example  Studio"))
+        XCTAssertEqual(hidden.companyCoverage.includedTermCount, 0)
+        let renamed = try resolve(.init(overrides: ["Example   Studio": "My Studio"]))
+        XCTAssertTrue(renamed.words.contains("My Studio"))
+        let personal = try resolve(.init(), ["Example Studio"])
+        XCTAssertEqual(personal.words.filter { $0.contains("Studio") }, ["Example Studio"])
+        XCTAssertEqual(personal.companyCoverage.includedTermCount, 0)
+    }
+
+    func testLegacyWhitespaceChoicesAndPersonalTabSurviveCompanyMatching() throws {
+        let old = SharedVocabularyPreferences(suppressed: ["Hidden"],
+            overrides: ["example studio": "First Choice", "example  studio": "Other Choice", "separate": "Unrelated"])
+        let preferences = try JSONDecoder().decode(SharedVocabularyPreferences.self,
+                                                     from: JSONEncoder().encode(old)).validated()
+        XCTAssertEqual(preferences.overrides, old.overrides)
+        let catalog = try SharedVocabularyCatalog(revision: 1,
+            terms: ["Example Studio", "Example  Studio", "Separate", "Hidden"]).validated()
+        XCTAssertEqual(catalog.terms.count, 4)
+        let conflict = SharedVocabularyResolver.resolve(catalog: catalog, preferences: preferences, personalWords: [],
+            companySnapshot: try company("Example Studio"), companyValidUntil: .distantFuture)
+        XCTAssertEqual(conflict.words, ["Unrelated"])
+        let input = ["Personal\tName", "Invalid\u{1}Control"]
+        let preferred = SharedVocabularyResolver.resolve(catalog: catalog, preferences: preferences, personalWords: input,
+            companySnapshot: try company("PERSONAL NAME"), companyValidUntil: .distantFuture)
+        XCTAssertEqual(input.first, "Personal\tName")
+        XCTAssertEqual(preferred.providerWords, ["Personal Name", "Unrelated"])
+        XCTAssertEqual(preferred.companyCoverage.includedTermCount, 0)
+        let rendered = RecordingVocabulary(savedSnapshot: preferred).chatRequest(instructions: "", contextAndTranscript: "")
+        XCTAssertTrue(rendered.userMessage.contains("Personal Name"))
+        XCTAssertFalse(rendered.userMessage.contains("PERSONAL NAME"))
     }
 
     func testExactInternalCaseIsRestoredOnlyForDistinctiveCanonicals() {
@@ -253,58 +297,127 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(vocabulary.terms, ["OpenAI", "Personal Name", "Café", "Screen Name"])
         let output = try await vocabulary.correctTranscription("Open AI")
         XCTAssertEqual(output, "OpenAI", "Exercise the existing production matcher, without an ASR model.")
-        XCTAssertTrue(RecordingVocabulary(savedTerms: ["A&B <C>"]).enhancementSection.contains("A&amp;B &lt;C&gt;"))
+        XCTAssertTrue(RecordingVocabulary(savedTerms: ["A&B <C>"]).refineRequest(instructions: "", transcript: "").systemMessage.contains("A&amp;B &lt;C&gt;"))
     }
 
-    func testOnlyFinalCorrectionReceivesCompanyWordsAndCleanupHistoryRetainsTheUsersWords() async throws {
-        let vocabulary = RecordingVocabulary(savedSnapshot: .init(
-            revision: 1, words: ["Personal", "Unspoken Tenant Name", "Company"], omittedCount: 0,
-            companyValidUntil: .distantFuture, wordsWithoutCompany: ["Personal"]
-        ), screenNames: ["Screen Name"])
-        XCTAssertEqual(vocabulary.terms, ["Personal", "Screen Name"])
-        let spokenText = "I used the word Company in this recording."
+    func testEnhancementReceivesEscapedCompanySpellingsAndHistoryKeepsTheSentRequest() async throws {
+        let companyName = "Studio & <Co>"
+        let escapedName = "Studio &amp; &lt;Co&gt;"
+        let source = try company(companyName, aliases: ["studio spoken form"], observed: ["studio spoken form"])
+        let snapshot = SharedVocabularyResolver.resolve(catalog: .init(revision: 1, terms: ["Local"]),
+            preferences: .init(), personalWords: ["Personal"], companySnapshot: source, companyValidUntil: .distantFuture)
+        let vocabulary = RecordingVocabulary(savedSnapshot: snapshot, screenNames: ["Screen Name", "personal"])
+        XCTAssertEqual(vocabulary.terms, ["Personal", "Local", "Screen Name"])
+        let spokenText = "I used the word <literal> & kept it."
         let userText = try await vocabulary.correctPersonalTranscription(spokenText, using: { text, terms in
-            XCTAssertEqual(terms, ["Personal", "Screen Name"])
+            XCTAssertEqual(terms, ["Personal", "Local", "Screen Name"])
             return text
         })
-        let prompt = vocabulary.enhancementPrompt(instructions: "Tidy the transcript.", context: "Selected text")
+        let instructions = "Tidy the transcript."
+        let chat = vocabulary.chatRequest(instructions: instructions, contextAndTranscript: userText)
+        let refine = vocabulary.refineRequest(instructions: instructions, transcript: userText)
+        for payload in [refine.systemMessage, chat.userMessage] {
+            XCTAssertTrue(payload.contains(escapedName))
+            XCTAssertFalse(payload.contains(companyName))
+            XCTAssertFalse(payload.contains("studio spoken form"))
+            for name in ["Personal", "Local", "Screen Name"] {
+                XCTAssertEqual(payload.components(separatedBy: name).count, 2)
+            }
+        }
+        XCTAssertEqual(chat.systemMessage, instructions)
+        XCTAssertTrue(chat.userMessage.hasSuffix(spokenText))
+        XCTAssertEqual(refine.userMessage, spokenText)
         let schema = Schema([Transcription.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: config)
         let writer = ModelContext(container)
-        writer.insert(Transcription(text: userText, duration: 1, aiRequestSystemMessage: prompt,
-                                    aiRequestUserMessage: vocabulary.enhancementUserMessage(userText)))
-        try writer.save()
-        let reader = ModelContext(container)
-        let history = try XCTUnwrap(reader.fetch(FetchDescriptor<Transcription>()).first)
-        let storedPrompt = try XCTUnwrap(history.aiRequestSystemMessage)
-        XCTAssertFalse(storedPrompt.contains("Unspoken Tenant Name"))
-        XCTAssertFalse(storedPrompt.contains("Company"))
-        XCTAssertTrue(storedPrompt.contains("Personal"))
-        XCTAssertTrue(storedPrompt.contains("Screen Name"))
-        XCTAssertTrue(storedPrompt.contains("Selected text"))
-        let storedMessage = try XCTUnwrap(history.aiRequestUserMessage)
-        XCTAssertFalse(storedMessage.contains("Unspoken Tenant Name"))
-        XCTAssertTrue(storedMessage.contains("Personal"))
-        XCTAssertTrue(storedMessage.contains("Screen Name"))
-        XCTAssertTrue(storedMessage.hasSuffix(spokenText))
-        XCTAssertEqual(storedMessage.components(separatedBy: "Company").count, 2)
-        XCTAssertEqual(history.text, spokenText)
+        for request in [chat, refine] {
+            let response = EnhancementResponse(request: request, originalText: spokenText, providerText: "Edited.")
+            let entry = Transcription(text: spokenText, duration: 1)
+            entry.recordEnhancement(response)
+            writer.insert(entry)
+            try writer.save()
+            let id = entry.id
+            let query = FetchDescriptor<Transcription>(predicate: #Predicate { $0.id == id })
+            let history = try XCTUnwrap(ModelContext(container).fetch(query).first)
+            XCTAssertEqual(history.aiRequestSystemMessage, request.systemMessage)
+            XCTAssertEqual(history.aiRequestUserMessage, request.userMessage)
+            XCTAssertEqual(history.text, spokenText)
+        }
     }
 
-    func testSignOutPublicationRevokesCapturedRecordingAndPrompt() throws {
+    func testCustomCommandKeepsPersonalEnhancementAcrossCompanyWithdrawal() throws {
+        let cache = SharedVocabularyCache()
+        let service = SharedVocabularyService(cache: cache)
+        service.setCompanySnapshot(try company("Company Only"), validUntil: .distantFuture)
+        let captured = RecordingVocabulary(savedSnapshot: cache.snapshot, screenNames: ["Screen Name"])
+        XCTAssertTrue(captured.localCorrectionTerms.contains("Company Only"))
+        let command = captured.customCommandVocabulary
+        XCTAssertEqual(command.localCorrectionTerms, captured.terms)
+        let original = "please send the draft", edited = "Please send the draft."
+        let requests = [command.refineRequest(instructions: "edit", transcript: original),
+                        command.chatRequest(instructions: "edit", contextAndTranscript: original)]
+        let responses = requests.map { EnhancementResponse(request: $0, originalText: original, providerText: edited) }
+        for request in requests {
+            let prompt = request.systemMessage + request.userMessage
+            XCTAssertTrue(prompt.contains("Screen Name"))
+            XCTAssertFalse(prompt.contains("Company Only"))
+        }
+        XCTAssertTrue(responses.allSatisfy { $0.companyFallback == nil && $0.textForDelivery == edited })
+        service.setCompanySnapshot(nil, validUntil: nil)
+        XCTAssertTrue(responses.allSatisfy { $0.companyFallback == nil && $0.textForDelivery == edited })
+    }
+
+    func testSignOutPublicationRevokesCapturedRecordingAndPrompt() async throws {
         let cache = SharedVocabularyCache()
         let service = SharedVocabularyService(cache: cache)
         let local = cache.snapshot.words
         service.setCompanySnapshot(try company("Company Only"), validUntil: .distantFuture)
         let captured = RecordingVocabulary(savedSnapshot: cache.snapshot)
-        let materialized = captured.enhancementSection
-        XCTAssertTrue(captured.localCorrectionTerms.contains("Company Only"))
-        // CompanyDictionaryClient.signOut publishes this clear before any I/O.
+        let original = "keep every original word"
+        let sent = [captured.refineRequest(instructions: "edit", transcript: original),
+                    captured.chatRequest(instructions: "edit", contextAndTranscript: original)]
+        let responses = sent.map { EnhancementResponse(request: $0, originalText: original, providerText: "Company Only") }
+        XCTAssertTrue(responses.allSatisfy { $0.enhancedText == "Company Only" && $0.companyFallback == original })
         service.setCompanySnapshot(nil, validUntil: nil)
         XCTAssertEqual(captured.localCorrectionTerms, local)
-        XCTAssertFalse(captured.enhancementSection.contains("Company Only"))
-        XCTAssertFalse(materialized.contains("Company Only"))
+        for response in responses {
+            XCTAssertNil(response.enhancedText)
+            XCTAssertEqual(response.textForDelivery, original)
+            let entry = Transcription(text: original, duration: 1)
+            entry.enhancedText = "Prior successful edit"
+            entry.aiRequestUserMessage = "Prior request"
+            XCTAssertFalse(entry.replaceEnhancement(response))
+            XCTAssertEqual(entry.enhancedText, "Prior successful edit")
+            XCTAssertEqual(entry.aiRequestUserMessage, "Prior request")
+            entry.recordEnhancement(response)
+            XCTAssertEqual(entry.text, original)
+            XCTAssertNil(entry.enhancedText)
+            XCTAssertEqual(entry.aiRequestSystemMessage, response.request?.systemMessage)
+            XCTAssertEqual(entry.aiRequestUserMessage, response.request?.userMessage)
+        }
+        XCTAssertTrue(sent[0].systemMessage.contains("Company Only"))
+        XCTAssertTrue(sent[1].userMessage.contains("Company Only"))
+        // Withdraw while the first provider call is pending, then simulate an Ollama timeout.
+        enum SimulatedTimeout: Error { case expired }
+        service.setCompanySnapshot(try company("Next Company"), validUntil: .distantFuture)
+        let next = RecordingVocabulary(savedSnapshot: cache.snapshot)
+        var attempts = 0
+        let (reply, retry) = try await next.sendChatRequest(instructions: "edit", contextAndTranscript: original,
+                                                            retryAfter: { $0 is SimulatedTimeout }) { request in
+            attempts += 1
+            if attempts == 1 {
+                XCTAssertTrue(request.userMessage.contains("Next Company"))
+                service.setCompanySnapshot(nil, validUntil: nil)
+                throw SimulatedTimeout.expired
+            }
+            XCTAssertFalse(request.userMessage.contains("Next Company"))
+            return "Edited."
+        }
+        XCTAssertEqual(attempts, 2)
+        let clean = EnhancementResponse(request: retry, originalText: original, providerText: reply)
+        XCTAssertNil(clean.companyFallback)
+        XCTAssertEqual(clean.textForDelivery, "Edited.")
     }
 
     func testIdenticalReplacementRevokesOldRecordingButKeepsNewPublication() throws {
@@ -328,6 +441,9 @@ final class RecordingVocabularyTests: XCTestCase {
         service.setCompanySnapshot(try company("Second Company"), validUntil: .distantFuture)
         let fresh = RecordingVocabulary(savedSnapshot: cache.snapshot)
         XCTAssertEqual(old.localCorrectionTerms, local)
+        XCTAssertFalse(old.chatRequest(instructions: "", contextAndTranscript: "").userMessage.contains("First Company"))
+        XCTAssertFalse(fresh.chatRequest(instructions: "", contextAndTranscript: "").userMessage.contains("First Company"))
+        XCTAssertTrue(fresh.chatRequest(instructions: "", contextAndTranscript: "").userMessage.contains("Second Company"))
         XCTAssertFalse(fresh.localCorrectionTerms.contains("First Company"))
         XCTAssertTrue(fresh.localCorrectionTerms.contains("Second Company"))
     }
@@ -337,13 +453,23 @@ final class RecordingVocabularyTests: XCTestCase {
         let vocabulary = bound(clock: clock)
         let companyOnly = bound(local: [], clock: clock)
         XCTAssertEqual(vocabulary.localCorrectionTerms, ["Personal", "Company"])
-        XCTAssertTrue(companyOnly.enhancementSection.isEmpty)
-        clock.set(expiry)
+        XCTAssertTrue(companyOnly.refineRequest(instructions: "", transcript: "").systemMessage.contains("Company"))
+        XCTAssertTrue(companyOnly.chatRequest(instructions: "", contextAndTranscript: "").userMessage.contains("Company"))
+        let sent = companyOnly.refineRequest(instructions: "edit", transcript: "original")
+        let response = EnhancementResponse(request: sent, originalText: "original", providerText: "enhanced")
+        let output = response.enhancedText { value in
+            clock.set(expiry)
+            return value
+        }
+        XCTAssertNil(output)
+        XCTAssertNil(response.enhancedText)
+        XCTAssertEqual(response.textForDelivery, "original")
         XCTAssertEqual(vocabulary.terms, ["Personal"])
-        XCTAssertTrue(vocabulary.enhancementSection.contains("Personal"))
-        XCTAssertFalse(vocabulary.enhancementSection.contains("Company"))
+        XCTAssertTrue(vocabulary.refineRequest(instructions: "", transcript: "").systemMessage.contains("Personal"))
+        XCTAssertFalse(vocabulary.refineRequest(instructions: "", transcript: "").systemMessage.contains("Company"))
         XCTAssertEqual(companyOnly.terms, [])
-        XCTAssertEqual(companyOnly.enhancementSection, "")
+        XCTAssertEqual(companyOnly.refineRequest(instructions: "", transcript: "").systemMessage, "")
+        XCTAssertEqual(companyOnly.chatRequest(instructions: "", contextAndTranscript: "transcript").userMessage, "transcript")
         // The existing Whisper prompt consumer wraps the recording's current terms.
         let emptyHints = ResolvedVocabularySnapshot(revision: 0, words: companyOnly.terms, omittedCount: 0)
         XCTAssertNil(emptyHints.whisperPrompt(preserving: nil))
@@ -362,7 +488,7 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(preparation.current.localCorrectionTerms, ["Personal", "Company", "Screen Name"])
         lease.invalidate()
         XCTAssertEqual(preparation.finish().localCorrectionTerms, ["Personal", "Screen Name"])
-        XCTAssertFalse(preparation.current.enhancementSection.contains("Company"))
+        XCTAssertFalse(preparation.current.refineRequest(instructions: "", transcript: "").systemMessage.contains("Company"))
     }
 
     func testRevocationDuringScreenPreparationCannotRestoreCompanyTerms() async {

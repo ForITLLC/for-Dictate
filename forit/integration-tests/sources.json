@@ -1,5 +1,5 @@
 {
-  "expectedTestCount": 180,
+  "expectedTestCount": 196,
   "sources": [
     "VoiceInk/Features/History/Models/HistorySuccessPolicy.swift",
     "VoiceInk/Features/History/Integrations/TinycastHistorySnapshot.swift",
@@ -23,6 +23,7 @@
     "VoiceInk/Features/Settings/Diagnostics/DictateLocalDiagnostics.swift",
     "VoiceInk/Features/Settings/Views/LocalDiagnosticsSettingsRows.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanyDictionarySnapshot.swift",
+    "VoiceInk/Features/Dictionary/Workflows/SupportCompanyDictionary.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryCallbackRoute.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryClient.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryStore.swift",
@@ -51,6 +52,7 @@
     "Tests/VoiceInkTests/CompanyDictionarySnapshotTests.swift",
     "Tests/VoiceInkTests/CompanyDictionaryCallbackRouteTests.swift",
     "Tests/VoiceInkTests/CompanyDictionaryClientTests.swift",
+    "Tests/VoiceInkTests/SupportCompanyDictionaryTests.swift",
     "Tests/VoiceInkTests/CompanyDictionaryStoreTests.swift",
     "Tests/VoiceInkTests/CompanyVocabularyProjectionTests.swift",
     "Tests/VoiceInkTests/RecordingVocabularyTests.swift"

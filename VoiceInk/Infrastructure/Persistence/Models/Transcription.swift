@@ -97,3 +97,21 @@ final class Transcription {
         aiRequestUserMessage = nil
     }
 }
+
+extension Transcription {
+    /// Keep the last successful History edit and its request together on withdrawal.
+    func replaceEnhancement(_ response: EnhancementResponse) -> Bool {
+        guard let replacement = response.enhancedText else { return false }
+        aiRequestSystemMessage = response.request?.systemMessage
+        aiRequestUserMessage = response.request?.userMessage
+        enhancedText = replacement
+        return true
+    }
+
+    /// History retains what was sent, even if the response loses its company authorization.
+    func recordEnhancement(_ response: EnhancementResponse, correcting: (String) -> String = { $0 }) {
+        aiRequestSystemMessage = response.request?.systemMessage
+        aiRequestUserMessage = response.request?.userMessage
+        enhancedText = response.enhancedText(applying: correcting)
+    }
+}

@@ -62,7 +62,7 @@
     "owner": "for-Health",
     "branch": "BTForIT/dictate-mac-icon",
     "profile": "dictate",
-    "state": "Producer rendering pending current for-dev slot; adopt whole AppIcon.appiconset folder at immutable SHA, no app-owned resizing pipeline",
+    "state": "Producer rendering pending a build slot; adopt whole AppIcon.appiconset folder at immutable SHA, no app-owned resizing pipeline",
     "forDevRenderRequest": "msg_59dcfa7623a3"
   }
 }

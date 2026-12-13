@@ -25,7 +25,7 @@ struct VoiceInkApp: App {
     @StateObject private var aiService = AIService()
     @StateObject private var enhancementService: AIEnhancementService
     @StateObject private var activeWindowService = ActiveWindowService.shared
-    @StateObject private var companyDictionary: CompanyDictionaryConnectionModel
+    @StateObject private var companyDictionary: SupportCompanyDictionary
     @AppStorage(OnboardingSettings.completedV2Key) private var hasCompletedOnboardingV2 = false
     @State private var showMenuBarIcon = true
     @State private var didShowLaunchReminders = false
@@ -98,7 +98,7 @@ struct VoiceInkApp: App {
         container = resolvedContainer
         DictionaryService.cleanUpDictionaryContent(context: resolvedContainer.mainContext, source: "launch")
         SharedVocabularyService.shared.configure(context: resolvedContainer.mainContext)
-        let companyDictionary = CompanyDictionaryConnectionModel()
+        let companyDictionary = SupportCompanyDictionary.shared
         _companyDictionary = StateObject(wrappedValue: companyDictionary)
         TinycastHistoryExporter.shared.start(container: resolvedContainer)
 
@@ -177,9 +177,6 @@ struct VoiceInkApp: App {
         _prewarmService = StateObject(wrappedValue: prewarmService)
 
         appDelegate.menuBarManager = menuBarManager
-        appDelegate.companyDictionaryCallback = { [weak companyDictionary] url in
-            companyDictionary?.handleCallback(url) ?? false
-        }
         companyDictionary.start()
 
         // Ensure no lingering recording state from previous runs
@@ -379,8 +376,7 @@ struct VoiceInkApp: App {
                 }
                 .navigationTitle("ForIT Dictate")
                 .environmentObject(companyDictionary)
-                .forITProfileMenu(account: companyDictionary.profileAccount,
-                                  items: { CompanyDictionaryMenuItem() },
+                .forITProfileMenu(account: nil,
                                   settings: { dictateSettings })
             }
         }
@@ -393,18 +389,6 @@ struct VoiceInkApp: App {
         Settings {
             dictateSettings
         }
-
-        Window("Company Dictionary", id: CompanyDictionaryWindow.id) {
-            NavigationStack {
-                CompanyDictionaryView()
-                    .environmentObject(companyDictionary)
-                    .navigationTitle("Company Dictionary")
-                    .forITProfileMenu(account: companyDictionary.profileAccount,
-                                      settings: { dictateSettings })
-            }
-        }
-        .defaultSize(width: 620, height: 660)
-        .defaultLaunchBehavior(.suppressed)
 
         MenuBarExtra(isInserted: $showMenuBarIcon) {
             MenuBarView()

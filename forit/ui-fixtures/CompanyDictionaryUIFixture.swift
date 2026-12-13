@@ -1,144 +1,65 @@
 import AppKit
 import Combine
+import CryptoKit
 import ForITCommon
 import Foundation
 import SwiftUI
-
-// This file is staged only into the gated fixture executable, never the app.
-// A mistaken production convenience initializer aborts before touching Keychain.
-struct CompanyDictionaryKeychainStore: CompanyDictionaryCredentialStore {
-    init(bundleID: String) { fatalError("Fixture forbids production credential adapter construction") }
-    func read() -> CompanyDictionaryCredentialRead { fatalError("Fixture forbids Keychain reads") }
-    func save(_ data: Data) -> Bool { fatalError("Fixture forbids Keychain writes") }
-    func delete() -> Bool { fatalError("Fixture forbids Keychain deletion") }
-}
 
 private enum FixtureFailure: Error { case invalidInput, assertion(String), actionUnavailable(String) }
 
 @MainActor
 private struct FixtureHost: View {
-    @ObservedObject var connection: CompanyDictionaryConnectionModel
-    let vocabulary: SharedVocabularyService
+    @ObservedObject var dictionary: SupportCompanyDictionary
+    @ObservedObject var vocabulary: SharedVocabularyService
+    @State private var selection = DictionaryLandingSection.initial
 
     var body: some View {
-        NavigationStack {
-            CompanyDictionaryView(vocabulary: vocabulary)
-                .environmentObject(connection)
-                .navigationTitle("Company Dictionary")
-                .forITProfileMenu(account: connection.profileAccount, settings: {
-                    Text("Synthetic settings destination; host preferences are not opened.")
-                })
+        DictionaryLandingView(selection: $selection) {
+            CompanyDictionaryView(dictionary: dictionary, vocabulary: vocabulary)
+        } personal: {
+            Text("Personal vocabulary fixture").accessibilityIdentifier("fixture.personal")
+        } replacements: {
+            Text("Replacements fixture").accessibilityIdentifier("fixture.replacements")
         }
     }
 }
 
-private final class NoNetworkProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    private static var attempts = 0
-    static var count: Int { lock.lock(); defer { lock.unlock() }; return attempts }
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.lock.lock(); Self.attempts += 1; Self.lock.unlock()
-        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
-    }
-    override func stopLoading() {}
-}
-
-private actor MemoryStore: CompanyDictionaryStore {
-    private var value: CompanyDictionaryRestoration
-    private var order: UInt64 = 0
-    init(_ value: CompanyDictionaryRestoration) { self.value = value }
-    var hasCredential: Bool { value.credential != nil }
-    func restore() async throws -> CompanyDictionaryRestoration { value }
-    func reset(to sessionID: UUID, order: UInt64) async throws {
-        guard order > self.order else { throw CompanyDictionaryStoreError.staleSession }
-        self.order = order
-        value = .init(credential: nil, snapshot: nil, checkedAt: nil, accessDenied: false)
-    }
-    func saveCredential(_ credential: CompanyDictionaryCredential) async throws {
-        value = .init(credential: credential, snapshot: nil, checkedAt: nil, accessDenied: false)
-    }
-    func bindProfile(_ profile: CompanyDictionaryProfile, sessionID: UUID) async throws {
-        guard var credential = value.credential, credential.sessionID == sessionID else {
-            throw CompanyDictionaryStoreError.staleSession
-        }
-        credential.profile = profile
-        value = .init(credential: credential, snapshot: value.snapshot, checkedAt: value.checkedAt, accessDenied: false)
-    }
-    func saveSnapshot(_ body: Data, snapshot: CompanyDictionarySnapshot, checkedAt: Date, sessionID: UUID) async throws {
-        guard value.credential?.sessionID == sessionID else { throw CompanyDictionaryStoreError.staleSession }
-        value = .init(credential: value.credential, snapshot: snapshot, checkedAt: checkedAt, accessDenied: false)
-    }
-    func markChecked(_ date: Date, version: String, sessionID: UUID) async throws {
-        guard value.credential?.sessionID == sessionID else { throw CompanyDictionaryStoreError.staleSession }
-        value = .init(credential: value.credential, snapshot: value.snapshot, checkedAt: date, accessDenied: false)
-    }
-    func denyAccess(sessionID: UUID) async throws {
-        guard value.credential?.sessionID == sessionID else { throw CompanyDictionaryStoreError.staleSession }
-        value = .init(credential: value.credential, snapshot: nil, checkedAt: value.checkedAt, accessDenied: true)
-    }
-}
-
-private actor MemoryTransport: CompanyDictionaryTransport {
-    let mode: String
-    let body: Data
-    private var pending: CheckedContinuation<CompanyDictionaryHTTPResponse, Error>?
-    private var counts: [String: Int] = [:]
-    init(mode: String, body: Data) { self.mode = mode; self.body = body }
-    var ledger: [String: Int] { counts }
+private actor FixtureTransport: CompanyDictionaryTransport {
+    private var responses: [CompanyDictionaryHTTPResponse]
+    private(set) var requests = 0
+    init(_ responses: [CompanyDictionaryHTTPResponse]) { self.responses = responses }
     func send(_ request: CompanyDictionaryRequest) async throws -> CompanyDictionaryHTTPResponse {
-        let label: String
-        switch request.endpoint {
-        case .mint: label = "mint"
-        case .identity: label = "identity"
-        case .dictionary: label = "dictionary"
-        case .revoke: label = "revoke"
+        guard case .distribution = request.endpoint, !responses.isEmpty else {
+            throw FixtureFailure.assertion("Unexpected synthetic distribution request")
         }
-        counts[label, default: 0] += 1 // Never retain credentials, bodies or URLs.
-        switch request.endpoint {
-        case .mint: throw FixtureFailure.assertion("Unexpected mint in UI-only fixture")
-        case .identity:
-            let data = try JSONSerialization.data(withJSONObject: [
-                "userId": FixtureData.userID, "name": "Synthetic account", "email": FixtureData.email,
-                "workspace": ["mode": "staff"],
-            ])
-            return .init(status: 200, headers: [:], body: data)
-        case .revoke: return .init(status: 204, headers: [:], body: Data())
-        case .dictionary:
-            if mode == "loading" {
-                return try await withCheckedThrowingContinuation { pending = $0 }
-            }
-            if mode == "stale" || mode == "error" {
-                return .init(status: 503, headers: [:], body: Data())
-            }
-            return .init(status: 200, headers: ["ETag": FixtureData.version], body: body)
-        }
+        requests += 1
+        return responses.removeFirst()
     }
 }
 
 private enum FixtureData {
-    static let userID = "10000000-0000-0000-0000-000000000001"
-    static let email = "synthetic.long.account.name@example.invalid"
-    static let version = "\"synthetic-ui-read-active\""
-    static func body(empty: Bool, long: Bool, now: Date) throws -> Data {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let timestamp = formatter.string(from: now)
-        let words = empty ? [] : (long ? [String(repeating: "名", count: 100), "Northbridge", "Alexandra Reyes"] :
-            ["Alexandra Reyes", "Northbridge", "ForIT example"])
-        let rows = words.enumerated().map { index, word -> [String: Any] in
-            ["term_id": String(format: "20000000-0000-0000-0000-%012d", index + 1),
-             "canonical_spelling": word, "spoken_forms": index == 1 ? ["Delta call"] :
-                (long ? (1...12).map { "Alias \($0) " + String(repeating: "spoken name ", count: 7) } : ["Example alias \(index)"]),
-             "meaning": long ? String(repeating: "Long explanatory meaning. ", count: 19) : "Synthetic example only",
-             "kind": index == 0 ? "person" : "product", "is_active": true,
-             "revision": 1, "updated_at": timestamp]
+    static func body(fixture: String, replacement: Bool = false) throws -> Data {
+        let spellings: [String]
+        if replacement {
+            spellings = ["Tallowfern"]
+        } else {
+            switch fixture {
+            case "empty": spellings = []
+            case "longnames": spellings = [String(repeating: "葉", count: 65)]
+            case "term-budget": spellings = (0..<280).map { String(format: "Fablegrain %03d", $0) }
+            case "byte-budget": spellings = (0..<55).map { String(format: "Fablegrain %03d ", $0) + String(repeating: "葉", count: 43) }
+            default: spellings = ["Brindlevane", "Emberwash", "Wispfen"]
+            }
         }
+        let rows: [[String: Any]] = spellings.map { word in
+            ["canonical_spelling": word,
+             "spoken_forms": word == "Emberwash" ? ["ember wash", "amber wosh"] : [],
+             "observed_spoken_forms": word == "Emberwash" ? ["amber wosh"] : []]
+        }
+        let tagInput = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+        let digest = SHA256.hash(data: tagInput).map { String(format: "%02x", $0) }.joined()
         return try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1, "companyId": CompanyDictionarySnapshot.supportCompanyID,
-            "version": version, "terms": rows, "total": rows.count,
-            "updated_at": empty ? NSNull() as Any : timestamp, "canEdit": false,
+            "schemaVersion": 1, "version": "\"" + digest + "\"", "terms": rows, "total": rows.count
         ])
     }
 }
@@ -149,6 +70,10 @@ private struct AXNode {
     let window: Int
     let role: String
     let label: String
+    let title: String
+    var text: [String] {
+        [label, title, OwnUI.object(element, "accessibilityValue") as? String ?? ""].filter { !$0.isEmpty }
+    }
     let identifier: String
     let inDialog: Bool
     var frame: NSRect? {
@@ -157,7 +82,7 @@ private struct AXNode {
         return boxed.rectValue
     }
     var record: [String: Any] {
-        var value: [String: Any] = ["window": window, "role": role, "label": String(label.prefix(512)),
+        var value: [String: Any] = ["window": window, "role": role, "label": String(label.prefix(512)), "title": String(title.prefix(512)),
                                     "identifier": identifier, "inDialog": inDialog]
         if let frame {
             value["framePoints"] = [Double(frame.origin.x), Double(frame.origin.y), Double(frame.width), Double(frame.height)]
@@ -184,6 +109,7 @@ private enum OwnUI {
             let isDialog = dialog || ["AXSheet", "AXDialog", "AXAlert"].contains(role)
             result.append(.init(element: element, window: window, role: role,
                                 label: object(element, "accessibilityLabel") as? String ?? "",
+                                title: object(element, "accessibilityTitle") as? String ?? "",
                                 identifier: object(element, "accessibilityIdentifier") as? String ?? "",
                                 inDialog: isDialog))
             if let children = object(element, "accessibilityChildren") as? [AnyObject] {
@@ -237,89 +163,6 @@ private enum OwnUI {
         try key("a", code: 0, modifiers: .command)
         for character in text { try key(String(character), code: 0) }
     }
-    static func click(_ node: AXNode, in window: NSWindow) throws {
-        guard node.window == window.windowNumber, !node.inDialog,
-              NSApp.keyWindow === window, window.isVisible,
-              let frame = node.frame, !frame.isEmpty, window.frame.contains(frame) else {
-            throw FixtureFailure.actionUnavailable("Own-window click on " + node.label)
-        }
-        try queueClick(frame: frame, in: window)
-    }
-
-    static func clickSignOutConfirmation(of parent: NSWindow, findButton: () -> AXNode?) async throws {
-        var target: (window: NSWindow, frame: NSRect)?
-        try await wait("the real Sign out alert to attach to the dictionary window", details: {
-            let attachment = parent.attachedSheet
-            let visible = NSApp.windows.filter(\.isVisible).prefix(8).map {
-                "\($0.windowNumber): frame \($0.frame), sheet parent \($0.sheetParent?.windowNumber ?? 0)"
-            }.joined(separator: "; ")
-            return "parent \(parent.windowNumber), attachment \(attachment?.windowNumber ?? 0), own visible windows [\(visible)]"
-        }) {
-            guard let sheet = parent.attachedSheet, sheet.sheetParent === parent,
-                  sheet.isVisible, NSApp.windows.contains(where: { $0 === sheet }),
-                  let button = findButton(), button.role == "AXButton", button.label == "Sign out",
-                  button.inDialog || button.window == sheet.windowNumber,
-                  let frame = button.frame, !frame.isEmpty, sheet.frame.contains(frame) else {
-                return false
-            }
-            target = (sheet, frame)
-            return true
-        }
-        guard let target else { throw FixtureFailure.actionUnavailable("Attached Sign out confirmation") }
-        try queueClick(frame: target.frame, in: target.window)
-    }
-
-    private static func queueClick(frame: NSRect, in window: NSWindow) throws {
-        let screenPoint = NSRect(x: frame.midX, y: frame.midY, width: 0, height: 0)
-        let point = window.convertFromScreen(screenPoint).origin
-        let timestamp = ProcessInfo.processInfo.systemUptime
-        func event(_ type: NSEvent.EventType, pressure: Float) -> NSEvent? {
-            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: timestamp,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                               clickCount: 1, pressure: pressure)
-        }
-        guard let down = event(.leftMouseDown, pressure: 1),
-              let up = event(.leftMouseUp, pressure: 0) else { throw FixtureFailure.invalidInput }
-        // Queue locally in dispatch order. AppKit control tracking may consume the up
-        // event before the mouse-down handler returns.
-        NSApp.postEvent(up, atStart: true)
-        NSApp.postEvent(down, atStart: true)
-    }
-
-    static func signOutRow(in window: NSWindow) async throws -> AXNode {
-        func rowAndViewport() -> (AXNode, NSRect, NSRect)? {
-            let ownNodes = nodes().filter { $0.window == window.windowNumber && !$0.inDialog }
-            let scrollAreas = ownNodes.filter { $0.role == "AXScrollArea" }
-            guard scrollAreas.count == 1, let viewport = scrollAreas.first?.frame,
-                  let row = ownNodes.first(where: { $0.role == "AXButton" && $0.label == "Sign out" }),
-                  let frame = row.frame, !frame.isEmpty else { return nil }
-            return (row, frame, viewport)
-        }
-        guard let (_, frame, viewport) = rowAndViewport() else {
-            throw FixtureFailure.actionUnavailable("Shared Sign out row or dictionary scroll area")
-        }
-        if !viewport.contains(frame) {
-            func scrollViews(in view: NSView) -> [NSScrollView] {
-                if let scroll = view as? NSScrollView { return [scroll] }
-                return view.subviews.flatMap { scrollViews(in: $0) }
-            }
-            let documents = window.contentView.map { scrollViews(in: $0) }?.compactMap(\.documentView) ?? []
-            guard documents.count == 1, let document = documents.first else {
-                throw FixtureFailure.actionUnavailable("Dictionary form scroll document")
-            }
-            let rect = document.convert(window.convertFromScreen(frame), from: nil)
-            _ = document.scrollToVisible(rect)
-        }
-        var visibleRow: AXNode?
-        try await wait("Sign out row visible inside the dictionary form") {
-            guard let (row, frame, viewport) = rowAndViewport(), viewport.contains(frame) else { return false }
-            visibleRow = row
-            return true
-        }
-        guard let visibleRow else { throw FixtureFailure.actionUnavailable("Visible Sign out row") }
-        return visibleRow
-    }
-
     static func wait(_ transition: String, details: (() -> String)? = nil,
                      _ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
@@ -335,14 +178,9 @@ private enum OwnUI {
 
 @MainActor
 private final class FixtureDelegate: NSObject, NSApplicationDelegate {
-    private var connection: CompanyDictionaryConnectionModel?
-    private var vocabulary: SharedVocabularyService?
     private var window: NSWindow?
-    private var openedBrowserRequests = 0
     private var interactions: [[String: String]] = []
-    private var snapshotTask: Task<Void, Never>?
     private var ownedOutput: URL?
-    private var signOutStep: String?
 
     private func prepareSurface(parent: NSWindow, size: CGSize, appearance: NSAppearance,
                                 dark: Bool, phase: String) async throws -> NSWindow {
@@ -368,7 +206,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             let actualSize = target.contentView?.frame.size
             if actualSize != size {
                 matchingSince = nil
-                // SwiftUI can resize the attached sheet after the browser state changes.
+                // SwiftUI may resize its host after the content is first laid out.
                 // Reapply only while the bounded wait is active and the size differs.
                 if lastResize.duration(to: now) >= .milliseconds(100) {
                     target.setContentSize(size)
@@ -437,54 +275,44 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             throw FixtureFailure.invalidInput
         }
         NSApp.appearance = appearance // Before constructing views or exercising controls.
-        let allowed = ["signedout", "empty", "full", "stale", "error", "loading", "search", "longnames",
-                       "signin", "browser-wait", "keyboard-close", "close", "cancel", "signout"]
+        let allowed = ["full", "loading", "unavailable", "offline", "empty", "search", "observed-search", "longnames", "term-budget", "byte-budget", "updated", "withdrawn", "navigation"]
         guard allowed.contains(fixture) else { throw FixtureFailure.invalidInput }
-        let now = Date()
-        let body = try FixtureData.body(empty: fixture == "empty", long: fixture == "longnames", now: now)
-        let dto = try JSONDecoder().decode(CompanyDictionarySnapshot.self, from: body)
-        let signedout = ["signedout", "signin", "browser-wait", "keyboard-close", "close", "cancel"].contains(fixture)
-        let profile = CompanyDictionaryProfile(userID: FixtureData.userID, name: "Synthetic account", email: FixtureData.email)
-        let credential: CompanyDictionaryCredential? = signedout ? nil : .init(
-            sessionID: UUID(), key: "fsak_" + String(repeating: "x", count: 43),
-            expiresAt: now.addingTimeInterval(3_600), profile: profile)
-        let store = MemoryStore(.init(credential: credential, snapshot: fixture == "stale" ? dto : nil,
-                                     checkedAt: fixture == "stale" ? now.addingTimeInterval(-3_600) : nil,
-                                     accessDenied: false))
-        let transport = MemoryTransport(mode: fixture, body: body)
-        let cache = SharedVocabularyCache()
-        let files = SharedVocabularyFiles(catalogURL: output.appendingPathComponent("isolated/catalog.json"),
-                                          preferencesURL: output.appendingPathComponent("isolated/preferences.json"))
-        let vocabulary = SharedVocabularyService(files: files, cache: cache)
-        self.vocabulary = vocabulary
-        let client = CompanyDictionaryClient(transport: transport, store: store, now: { now },
-                                             maintenanceEnabled: false) { [weak vocabulary] value, expiry in
-            vocabulary?.setCompanySnapshot(value, validUntil: expiry)
+        let body = try FixtureData.body(fixture: fixture)
+        let snapshot = try JSONDecoder().decode(SupportDictionaryPublication.self, from: body)
+        let updated = try FixtureData.body(fixture: fixture, replacement: true)
+        let replacement = try JSONDecoder().decode(SupportDictionaryPublication.self, from: updated)
+        func ok(_ bytes: Data, _ version: String) -> CompanyDictionaryHTTPResponse {
+            .init(status: 200, headers: ["ETag": version, "Content-Type": "application/json"], body: bytes)
         }
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [NoNetworkProtocol.self]
-        config.urlCache = nil; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
-        config.httpShouldSetCookies = false
-        let browser = BrowserSignIn(configuration: .init(clientId: "synthetic-ui-client",
-            authority: URL(string: "https://auth.example.invalid/oauth2")!,
-            redirectURI: URL(string: "io.forit.dictate.ui-fixture://oauth/callback")!, scopes: ["openid"]),
-            session: URLSession(configuration: config))
-        let connection = CompanyDictionaryConnectionModel(client: client, browser: browser,
-            bundleID: "io.forit.dictate.ui-fixture", observeLifecycle: false) { [weak self] url in
-                guard url.host == "auth.example.invalid" else { return false }
-                self?.openedBrowserRequests += 1 // No URL/state/nonce is retained.
-                return true // No browser is opened.
+        let unavailable = CompanyDictionaryHTTPResponse(status: 503, headers: [:], body: Data())
+        let withdrawal = CompanyDictionaryHTTPResponse(status: 403, headers: [:], body: Data())
+        let second: CompanyDictionaryHTTPResponse
+        switch fixture {
+        case "offline": second = unavailable
+        case "withdrawn": second = withdrawal
+        default: second = ok(updated, replacement.version)
+        }
+        let transport = FixtureTransport([fixture == "unavailable" ? unavailable : ok(body, snapshot.version), second])
+        let directory = output.appendingPathComponent("isolated", isDirectory: true)
+        let vocabulary = SharedVocabularyService(files: .init(catalogURL: directory.appendingPathComponent("catalog.json"),
+                                                              preferencesURL: directory.appendingPathComponent("preferences.json")),
+                                                 cache: SharedVocabularyCache())
+        let dictionary = SupportCompanyDictionary(capability: "fspk_" + String(repeating: "x", count: 40),
+                                                 directory: directory.appendingPathComponent("distribution"), transport: transport) { value, expiry in
+            vocabulary.setDistributionSnapshot(value, validity: expiry)
+        }
+        if fixture != "loading" { await dictionary.refresh() }
+        if fixture == "offline" {
+            await dictionary.refresh()
+            guard dictionary.state == .offline, dictionary.snapshot?.version == snapshot.version else {
+                throw FixtureFailure.assertion("503 after a current publication did not show the offline copy")
             }
-        self.connection = connection
-        if fixture == "loading" {
-            snapshotTask = Task { await client.restore() }
-            try await OwnUI.wait("synthetic loading state") { client.isBusy }
-        } else { await client.restore() }
-        let surface = FixtureHost(connection: connection, vocabulary: vocabulary)
+        }
+        let surface = FixtureHost(dictionary: dictionary, vocabulary: vocabulary)
         let hosting = NSHostingView(rootView: surface)
         let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 100, y: 100), size: requestedSize),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "ForIT Dictate — Company Dictionary (synthetic)"
+        window.title = "ForIT Dictate — Dictionary"
         window.appearance = appearance
         window.contentView = hosting
         self.window = window
@@ -494,119 +322,136 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         _ = try await prepareSurface(parent: window, size: requestedSize, appearance: appearance,
                                      dark: look == "dark", phase: "initial dictionary window geometry and appearance")
 
-        if fixture == "search" {
-            try OwnUI.search("Delta call")
-            try await OwnUI.wait("keyboard search results") {
-                let nodes = OwnUI.nodes()
-                return nodes.contains { $0.identifier == "dictate.companyDictionary.term.20000000-0000-0000-0000-000000000002" }
-                    && !nodes.contains { $0.identifier == "dictate.companyDictionary.term.20000000-0000-0000-0000-000000000001" }
-            }
-            interactions.append(["name": "keyboard alias search", "status": "observed"])
-        }
-        if ["signin", "browser-wait", "keyboard-close", "close", "cancel"].contains(fixture) {
-            try OwnUI.press(identifier: "dictate.companyDictionary.connect")
-            try await OwnUI.wait("sign-in sheet Close control") {
-                connection.isSignInPresented && OwnUI.nodes().contains {
-                    $0.identifier == "dictate.companyDictionary.closeSignIn"
-                }
-            }
-            _ = try await prepareSurface(parent: window, size: requestedSize, appearance: appearance,
-                                         dark: look == "dark", phase: "opened sign-in sheet geometry and appearance")
-            if ["browser-wait", "cancel"].contains(fixture) {
-                try OwnUI.press(identifier: "signin.microsoft")
-                try await OwnUI.wait("synthetic browser wait") { browser.isWaitingForBrowser }
-            }
-            if fixture == "keyboard-close" {
-                try OwnUI.key("\u{1B}", code: 53)
-                try await OwnUI.wait("sign-in sheet dismissal after Escape") {
-                    !connection.isSignInPresented && !connection.isSigningIn
-                }
-                interactions.append(["name": "Escape closes sign-in", "status": "observed"])
-            } else if fixture == "close" {
-                try OwnUI.press(identifier: "dictate.companyDictionary.closeSignIn")
-                try await OwnUI.wait("sign-in sheet dismissal after Close") {
-                    !connection.isSignInPresented && !connection.isSigningIn
-                }
-                interactions.append(["name": "Close closes sign-in", "status": "observed"])
-            } else if fixture == "cancel" {
-                guard let cancel = OwnUI.nodes().first(where: { $0.label == "Cancel" && $0.role == "AXButton" }) else {
-                    throw FixtureFailure.actionUnavailable("Common browser Cancel")
-                }
-                try OwnUI.press(cancel)
-                try await OwnUI.wait("browser cancellation") { !browser.isWaitingForBrowser && !connection.isSigningIn }
-                guard connection.isSignInPresented else { throw FixtureFailure.assertion("Common Cancel unexpectedly closed the sheet") }
-                interactions.append(["name": "Common Cancel ends browser wait, sheet remains", "status": "observed"])
+        let rowPrefix = "dictate.companyDictionary.term."
+        let excludedPrefix = "dictate.companyDictionary.excluded."
+        let originalID = rowPrefix + (snapshot.terms.first?.id ?? "")
+        let changedID = rowPrefix + replacement.terms[0].id
+        func visible(_ id: String) -> Bool { OwnUI.nodes().contains { $0.identifier == id } }
+        func reads(_ id: String, _ expected: String, inWindow: Bool = false) -> Bool {
+            OwnUI.nodes().contains { node in
+                guard node.identifier == id, node.text.contains(expected) else { return false }
+                guard inWindow else { return true }
+                guard node.window == window.windowNumber, let frame = node.frame, !frame.isEmpty else { return false }
+                return window.frame.contains(frame)
             }
         }
-        if fixture == "signout" {
-            func confirmation() -> AXNode? {
-                OwnUI.nodes().first {
-                    $0.label == "Sign out" && $0.role == "AXButton" && ($0.inDialog || $0.window != window.windowNumber)
+        func verifySummary(_ state: SupportCompanyDictionary.State) async throws {
+            let expected: String
+            switch state {
+            case .loading: expected = "Checking ForIT Support for company terms…"
+            case .unavailable: expected = "Company terms are unavailable. Dictate will check ForIT Support again automatically."
+            case .offline: expected = "Using the saved company terms. They may be out of date until ForIT Support is available."
+            case .ready: expected = "Synced with ForIT Support"
+            }
+            try await OwnUI.wait("accessible dictionary status matches the expected state") {
+                dictionary.state == state && reads("dictate.companyDictionary.status", expected)
+            }
+            if let total = dictionary.snapshot?.terms.count, total > 0 {
+                let expectedCounts: (Int, Int)
+                switch fixture {
+                case "longnames": expectedCounts = (0, 1)
+                case "term-budget": expectedCounts = (256, 280)
+                case "byte-budget": expectedCounts = (41, 55) // 144 UTF-8 bytes plus two separator bytes
+                case "updated" where dictionary.snapshot?.version == replacement.version: expectedCounts = (1, 1)
+                default: expectedCounts = (3, 3)
+                }
+                let (count, published) = expectedCounts
+                guard total == published, vocabulary.companyCoverage.includedTermCount == count else {
+                    throw FixtureFailure.assertion("Unexpected synthetic coverage")
+                }
+                let coverage = "\(count) of \(total) company terms included in your vocabulary"
+                try await OwnUI.wait("accessible coverage matches the resolved vocabulary") {
+                    reads("dictate.companyDictionary.coverage", coverage)
                 }
             }
-            signOutStep = "open first confirmation using the visible row"
-            let signOut = try await OwnUI.signOutRow(in: window)
-            try OwnUI.click(signOut, in: window)
-            try await OwnUI.wait("first sign-out confirmation") { confirmation() != nil }
-            signOutStep = "dismiss the first confirmation"
-            try OwnUI.key("\u{1B}", code: 53)
-            var dismissedSince: ContinuousClock.Instant?
-            try await OwnUI.wait("sign-out cancellation and focus returned to the dictionary") {
-                guard confirmation() == nil, window.attachedSheet == nil, NSApp.keyWindow === window else {
-                    dismissedSince = nil
-                    return false
-                }
-                let now = ContinuousClock.now
-                if let dismissedSince { return dismissedSince.duration(to: now) >= .milliseconds(150) }
-                dismissedSince = now
-                return false
-            }
-            guard client.isSignedIn else { throw FixtureFailure.assertion("Sign-out Cancel changed the session") }
-            interactions.append(["name": "shared sign-out confirmation Cancel preserves session", "status": "observed"])
-            signOutStep = "reopen confirmation using the visible row"
-            let signOutAgain = try await OwnUI.signOutRow(in: window)
-            try OwnUI.click(signOutAgain, in: window)
-            try await OwnUI.wait("second sign-out confirmation") { confirmation() != nil }
-            let captured = cache.snapshot
-            guard captured.companyCoverage.includedTermCount > 0 else {
-                throw FixtureFailure.assertion("Sign-out fixture had no company contribution to revoke")
-            }
-            signOutStep = "click the confirmation button inside its fixture window"
-            try await OwnUI.clickSignOutConfirmation(of: window, findButton: confirmation)
-            try await OwnUI.wait("sign-out completion") { !client.isSignedIn && !client.isBusy }
-            guard !(await store.hasCredential), captured.companyCoverage == .none else {
-                throw FixtureFailure.assertion("Shared sign-out did not remove synthetic credential/company hints")
-            }
-            interactions.append(["name": "shared sign-out confirms and clears fixture session/lease", "status": "observed"])
+            interactions.append(["name": "verified accessible status and coverage for \(state)", "status": "observed"])
         }
-        let ledger = await transport.ledger
-        guard NoNetworkProtocol.count == 0, ledger["mint", default: 0] == 0 else {
-            throw FixtureFailure.assertion("Unexpected URLSession request or session mint")
+        switch fixture {
+        case "loading": try await verifySummary(.loading)
+        case "unavailable": try await verifySummary(.unavailable)
+        case "offline": try await verifySummary(.offline)
+        default: try await verifySummary(.ready)
         }
+        if ["full", "offline", "search", "observed-search", "longnames", "updated", "withdrawn", "navigation"].contains(fixture) {
+            try await OwnUI.wait("company canonical spelling appears directly") { visible(originalID) }
+            interactions.append(["name": "canonical spelling present on initial Dictionary section", "status": "observed"])
+        }
+        if fixture == "empty" {
+            try await OwnUI.wait("empty company list") { visible("dictate.companyDictionary.empty") }
+        }
+        if fixture == "updated" || fixture == "withdrawn" {
+            await dictionary.refresh()
+            try await OwnUI.wait("previous spelling leaves after a new distribution response") { !visible(originalID) }
+            try await verifySummary(fixture == "updated" ? .ready : .unavailable)
+            if fixture == "updated" {
+                try await OwnUI.wait("updated canonical spelling appears") { visible(changedID) }
+            } else {
+                guard dictionary.snapshot == nil else { throw FixtureFailure.assertion("withdrawn terms retained") }
+            }
+            interactions.append(["name": "cloud revision or withdrawal updates the open Dictionary", "status": "observed"])
+        }
+        if fixture == "search" || fixture == "observed-search" {
+            try OwnUI.search(fixture == "search" ? "ember wash" : "amber wosh")
+            try await OwnUI.wait("keyboard alias search filters terms") {
+                visible(rowPrefix + snapshot.terms[1].id) && !visible(originalID)
+            }
+            interactions.append(["name": "keyboard search matches a spoken form", "status": "observed"])
+        }
+        if ["longnames", "term-budget", "byte-budget"].contains(fixture) {
+            guard let excluded = snapshot.terms.last,
+                  !vocabulary.includesCompanySpelling(excluded.canonicalSpelling),
+                  vocabulary.companyCoverage.omittedTermCount > 0 else {
+                throw FixtureFailure.assertion("Synthetic term was expected to exceed a local limit")
+            }
+            if fixture != "longnames" {
+                let query = fixture == "term-budget" ? "Fablegrain 279" : "Fablegrain 054"
+                try OwnUI.search(query)
+            }
+            try await OwnUI.wait("read-only source spelling and exclusion both visible") {
+                let reason = fixture == "longnames"
+                    ? "Read only. This spelling exceeds the limits for local correction and enhancement."
+                    : "Read only. Excluded by your vocabulary choices or the combined vocabulary limit."
+                return (fixture == "longnames" || !visible(originalID))
+                    && reads(rowPrefix + excluded.id, excluded.canonicalSpelling, inWindow: true)
+                    && reads(excludedPrefix + excluded.id, reason, inWindow: true)
+            }
+            interactions.append(["name": "ineligible source spelling has a read-only reason and resolved coverage", "status": "observed"])
+        }
+        if fixture == "navigation" {
+            for (title, id) in [("Personal vocabulary", "fixture.personal"), ("Replacements", "fixture.replacements"),
+                                ("Company terms", originalID)] {
+                guard let segment = OwnUI.nodes().first(where: { $0.text.contains(title) && ($0.role == "AXRadioButton" || $0.role == "AXButton") })
+                else { throw FixtureFailure.actionUnavailable(title) }
+                try OwnUI.press(segment)
+                try await OwnUI.wait("switch to " + title) { visible(id) }
+            }
+            interactions.append(["name": "native sections switch and return to company terms", "status": "observed"])
+        }
+        let nodes = OwnUI.nodes()
+        let forbidden = ["connect company dictionary", "sign in", "sign out", "connect account"]
+        guard window.attachedSheet == nil, !nodes.contains(where: { $0.text.contains { forbidden.contains($0.lowercased()) } }) else {
+            throw FixtureFailure.assertion("Unexpected account setup UI")
+        }
+        interactions.append(["name": "no account action or sign-in prompt", "status": "observed"])
         let capturedSurface = try await prepareSurface(parent: window, size: requestedSize,
                                                        appearance: appearance, dark: look == "dark",
                                                        phase: "final capture window geometry and appearance")
         let evidence: [String: Any] = [
             "schema": "forit.dictate.company-ui-fixture.v1", "fixture": fixture,
             "sourceCommit": ProcessInfo.processInfo.environment["FORIT_SOURCE_COMMIT"] ?? "",
-            "commonRevision": "8263a8da050265bb1736bdd601efd253fda03030", "pid": ProcessInfo.processInfo.processIdentifier,
+            "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e", "pid": ProcessInfo.processInfo.processIdentifier,
             "windowNumber": capturedSurface.windowNumber, "parentWindowNumber": window.windowNumber,
-            "surfaceIsAttachedSheet": capturedSurface.sheetParent != nil, "productionView": "CompanyDictionaryView",
+            "surfaceIsAttachedSheet": capturedSurface.sheetParent != nil, "productionView": "DictionaryLandingView/CompanyDictionaryView",
             "requestedWindow": sizeText, "appearance": look,
             "contentWidthPoints": Double(capturedSurface.contentView?.frame.width ?? 0),
             "contentHeightPoints": Double(capturedSurface.contentView?.frame.height ?? 0),
             "nativeCaptureDirectory": capture.path,
-            "syntheticOnly": true, "realBrowserOpened": false, "browserOpenerCalls": openedBrowserRequests,
-            "browserNetworkRequests": NoNetworkProtocol.count, "syntheticTransportCounts": ledger,
-            "hostKeychainAdapter": "fail-closed fixture replacement; production adapter not compiled",
-            "defaultsDomain": "io.forit.dictate.ui-fixture", "lifecycleObservers": false, "maintenanceEnabled": false,
-            "modelState": ["isSignedIn": client.isSignedIn, "needsSignIn": client.needsSignIn,
-                           "isBusy": client.isBusy, "isStale": client.isStale,
-                           "termCount": client.snapshot?.terms.count ?? 0, "statusText": client.statusText],
+            "syntheticOnly": true, "syntheticCloudRequests": await transport.requests,
+            "hostKeychainAdapter": "not in fixture", "credentialInput": "synthetic fixture only",
+            "termCount": dictionary.snapshot?.terms.count ?? 0,
             "interactions": interactions, "hierarchy": OwnUI.nodes().map(\.record),
             "capture": "pending shared own-window-server receipt",
-            "unexercised": ["Ben-Mac acceptance", "actual Support/browser authentication", "recognizer use/performance",
-                             "whole-app scene/openWindow reuse", "profile Settings destination", "VoiceOver operation", "full Tab order"],
+            "unexercised": ["full app window chrome and sidebar", "VoiceOver operation", "full Tab order", "production network"],
         ]
         try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("fixture-result.json"), options: .atomic)
@@ -618,25 +463,12 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func writeFailure(_ error: Error) {
-        fputs("Company UI fixture failed; inspect retained fixture-failure.json when available.\n", stderr)
+        fputs("Company UI fixture failed; inspect retained fixture-failure.json.\n", stderr)
         guard let ownedOutput else { return }
-        var value: [String: Any] = ["schema": "forit.dictate.company-ui-fixture-failure.v1",
-                                   "status": "FAIL", "error": String(describing: error),
-                                   "hierarchy": OwnUI.nodes().map(\.record),
-                                   "browserOpenerCalls": openedBrowserRequests,
-                                   "browserNetworkRequests": NoNetworkProtocol.count]
-        if let signOutStep { value["signOutStep"] = signOutStep }
-        if let connection {
-            value["state"] = [
-                "isSignInPresented": connection.isSignInPresented,
-                "isSigningIn": connection.isSigningIn,
-                "isWaitingForBrowser": connection.browser.isWaitingForBrowser,
-                "isSignedIn": connection.client.isSignedIn,
-                "isBusy": connection.client.isBusy,
-            ]
-        }
-        if let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: ownedOutput.appendingPathComponent("fixture-failure.json"), options: .atomic)
+        let value: [String: Any] = ["error": String(describing: error), "hierarchy": OwnUI.nodes().map(\.record),
+                                    "interactions": interactions]
+        if let bytes = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
+            try? bytes.write(to: ownedOutput.appendingPathComponent("fixture-failure.json"), options: .atomic)
         }
     }
 }

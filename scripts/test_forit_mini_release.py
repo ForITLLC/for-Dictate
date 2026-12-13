@@ -110,6 +110,7 @@ def _validate_adapter(source):
         raise AssertionError("Adapter introduced an unguarded absolute command")
     allowed_execs = {
         "exec /usr/bin/python3 scripts/check-dictate-integrations.py --output build/forit-release/integration-tests",
+        'exec /usr/bin/python3 -I -S -B "${0%/*}/forit-package-dictionary-capability.py" "$BUILD"',
         "exec /bin/bash scripts/forit-release.sh",
     }
     for line in code.splitlines():
@@ -254,6 +255,7 @@ class MiniReleaseContractTests(unittest.TestCase):
         self.assertEqual(plan["build"], "1901")
         self.assertEqual(plan["app"], "for-Dictate")
         self.assertEqual(plan["platform"], "macos")
+        self.assertEqual(plan["outerOwner"], "forit-build-submit apple")
 
     def test_plan_is_metadata_only_without_native_or_upload(self):
         result, records = self.invoke("1901", "--plan")
@@ -261,9 +263,9 @@ class MiniReleaseContractTests(unittest.TestCase):
         plan = json.loads(result.stdout)
         self.assertIs(plan["nativeExecution"], False)
         self.assertIs(plan["upload"], False)
-        self.assertEqual(plan["tests"], 180)
+        self.assertEqual(plan["tests"], 196)
         self.assertEqual(plan["channel"], "Developer ID notarized DMG")
-        self.assertEqual(plan["requiredEnvironment"], ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN"])
+        self.assertEqual(plan["requiredEnvironment"], ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"])
         self.assertEqual([record["command"] for record in records], ["dirname", "git", "python3"])
         self.assertFalse((self.scripts.parent / "build").exists())
 
@@ -365,7 +367,7 @@ class MiniReleaseContractTests(unittest.TestCase):
     def test_explicit_non_actions_plan_is_allowed(self):
         result, _ = self.invoke("1901", "--plan", actions="false")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["tests"], 180)
+        self.assertEqual(json.loads(result.stdout)["tests"], 196)
 
 
 if __name__ == "__main__":

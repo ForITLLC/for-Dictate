@@ -13,10 +13,10 @@
       }
     }
   },
-  "requiredInheritedEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN"],
+  "requiredInheritedEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
   "existingSlot": "/Users/Shared/ci-runner/ci-runner-job-slot.sh",
   "existingGate": "/Users/Shared/forit-gate/mini-gate.sh",
-  "nativeTests": 180,
+  "nativeTests": 196,
   "nativeTestsExecutedDuringPreparation": 0,
   "channel": "Developer ID notarized DMG; --upload is rejected",
   "receipt": "build/forit-release/release-evidence.log",

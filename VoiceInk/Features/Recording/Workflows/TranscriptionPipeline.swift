@@ -75,6 +75,7 @@ class TranscriptionPipeline {
         }
         let model = transcriptionConfiguration.model
         var finalText: String?
+        var enhancement: EnhancementResponse?
         var outputVocabulary = RecordingVocabulary()
         var responseError: String?
         var outputForDelivery: OutputRuntimeConfiguration?
@@ -258,15 +259,13 @@ class TranscriptionPipeline {
                             textForAI,
                             configuration: resolvedEnhancementConfiguration,
                             contextSnapshot: contextSnapshot,
-                            vocabulary: vocabulary
+                            vocabulary: resolvedOutputConfiguration.outputMode == .customCommand
+                                ? vocabulary.customCommandVocabulary : vocabulary
                         )
-                        transcription.enhancedText = enhancementResult.text
+                        enhancement = enhancementResult.response
                         transcription.promptName =
                             enhancementResult.promptName ?? resolvedEnhancementConfiguration.prompt?.title
                         transcription.enhancementDuration = enhancementResult.duration
-                        transcription.aiRequestSystemMessage = enhancementResult.systemMessage
-                        transcription.aiRequestUserMessage = enhancementResult.userMessage
-                        finalText = enhancementResult.text
                     } catch {
                         let errorDescription = EnhancementFailureFormatter.description(for: error)
                         let failureMessage = EnhancementFailureFormatter.message(description: errorDescription)
@@ -347,6 +346,7 @@ class TranscriptionPipeline {
             TranscriptionDelivery.Request(
                 transcription: transcription,
                 text: finalText,
+                enhancement: enhancement,
                 vocabulary: outputVocabulary,
                 output: outputForDelivery ?? outputConfiguration(),
                 responseConfig: responseConfig,
@@ -374,8 +374,8 @@ class TranscriptionPipeline {
         }
         if transcription.transcriptionStatus == TranscriptionStatus.completed.rawValue {
             transcription.text = outputVocabulary.finalizeCompanySpelling(transcription.text)
-            if responseError == nil, let enhanced = transcription.enhancedText {
-                transcription.enhancedText = outputVocabulary.finalizeCompanySpelling(enhanced)
+            if let enhancement {
+                transcription.recordEnhancement(enhancement, correcting: outputVocabulary.finalizeCompanySpelling)
             }
         }
         saveTranscriptionAndPostCompletion(targetApp: targetApp)

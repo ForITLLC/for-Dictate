@@ -1,9 +1,7 @@
 # Dictate Apple release adapter
 
-This is source preparation for Ben's October 29 ban on GitHub Actions for Apple
-builds. The shared launcher is owned by for-dev. Publication of this adapter is
-not native build, signing, notarization, installation or migration-completion proof.
-The existing branding/Tinycast/vocabulary source and native review holds remain.
+Dictate runs the installed Apple launcher on the Mini. The project owns
+qualification, publication and readback. GitHub Actions are retired for Apple builds.
 
 ## Entry point
 
@@ -15,27 +13,30 @@ The app-owned command is:
 
 `BUILD` is a required positive integer. `BUILD --plan` reads source metadata and
 prints a plan without native commands, network requests, credential probes or
-file writes. `BUILD --check-only` runs the 180 synthetic Swift checks through the
+file writes. `BUILD --check-only` runs the 196 synthetic Swift checks through the
 same inherited native job. `--upload` is rejected: Dictate's established channel
 is a Developer ID signed, notarized DMG, not TestFlight or an App Store upload.
 
-For-dev's proposed manifest entry uses repository `for-Dictate-build`, cwd `.`,
-platform `macos`, command `["/bin/bash", "scripts/forit-mini-release.sh", "{build}"]`.
-The public fork and private build mirror must contain the identical source SHA.
-Set `upload_args` to `["--upload"]` so a caller's `--upload` reaches the adapter's
-explicit rejection; omitting that array would silently ignore the request.
+The registered source repository is `for-Dictate-build`. Push the exact reviewed
+source there. Verify that the GPL public fork has the same release SHA before
+signing. Keep the private DMG out of both repositories.
 
-The shared public API, planning by default, is:
+Plan each job first. Use the exact PR head for qualification, then verify the
+merged source and use its full SHA for release. Supply the intended positive
+build number even for the unsigned check. The check reserves no number.
 
 ```sh
-python3 infra/apple-builds/mini-build.py \
-  --app for-Dictate --commit FULL_MERGED_SHA --platform macos --build BUILD
+forit-build-submit apple --app for-Dictate --commit "$HEAD_SHA" --platform macos-check --build "$BUILD"
+forit-build-submit apple --app for-Dictate --commit "$HEAD_SHA" --platform macos-ui-check --mini-gui-guest
+forit-build-submit apple --app for-Dictate --commit "$MERGE_SHA" --platform macos --build "$BUILD" --receipt-reference "$ITEM"
 ```
 
-Do not add `--execute` during source preparation. Execution waits for the reviewed
-common publication and current installed host capacity. The retired A0 process
-is not required. Do not dispatch an Actions job, make another queue or lane, add
-a wake, change credentials or host settings, or create a replacement scheduler.
+Verify the plan's source, adapter and inputs. A refused plan stops that job.
+For each qualified plan append `--execute` once and preserve the returned job ID.
+Require the native checks, installed light and dark captures, independent
+review and fixed-corpus comparison before release. For replay signing check
+that the registered input matches the new unsigned binary by path, size and
+SHA-256. Never sign a previous run's input.
 
 ## Existing host and identity contract
 
@@ -54,12 +55,9 @@ The adapter supplies the established Developer ID identity name, team
 `~/AppleCerts/AuthKey_78ND83SSBB.p8`. Values can be supplied by the approved host
 environment; key contents never appear in source or receipts.
 
-`FORIT_CODESIGN_KEYCHAIN` **must be supplied as the approved existing keychain
-path**. Its installed path and availability have not been verified by this
-source-only task. The core reads `security find-identity` and fails if that
-identity is unavailable. It never creates, imports, unlocks or deletes a keychain,
-changes a search list/partition list/ACL, copies keys, or stores a notary profile.
-Missing signing material is an execution blocker, not authority to provision it.
+The launcher supplies `FORIT_CODESIGN_KEYCHAIN` for this job only. Do not
+pass a caller-selected path. The core checks the identity with
+`security find-identity`. Missing signing material stops the release.
 
 ## Build numbers and exact source
 
@@ -69,21 +67,37 @@ number. The explicit argument becomes `FORIT_BUILD_NUMBER`, Xcode's
 `CFBundleVersion`, bundle identifier and version must match before signing.
 No Actions run number or shallow-history count is used.
 
-Dictate has no established App Store upload in this channel. Before a future
-release the owner must read the existing signed release/installed app receipts
-and choose a greater build number; old receipts are not a fresh allocation.
-The last delivered DMG was 1.0.0 (1841), while the last separately observed
-MacBook installation was 1834. Neither establishes a newly reserved number.
-If the channel changes, actual Apple build records must be read before assigning
-an App Store build, and upload/status verification needs its own accepted adapter.
+Read the latest signed release and installed app receipts, then choose a
+higher build number. This channel has no App Store build allocator.
 
 The core requires a clean checkout including untracked source, checks the exact
 staged HEAD, and retains the public-commit HTTP check formerly in the workflow.
 This public-source API read does not schedule builds through GitHub Actions.
 
+## Private distribution input
+
+The launcher passes two pipe descriptors in `FORIT_DICTATE_CAPABILITY_READY_FD`
+and `FORIT_DICTATE_CAPABILITY_INPUT_FD` and pins the first 12 lowercase SHA-256
+digits in `FORIT_DICTATE_CAPABILITY_FINGERPRINT`. The adapter transfers control
+to its Python supervisor before the first host command. The supervisor removes
+all three variables, disables core dumps and keeps the pipes out of child
+processes. Planning and standalone checks take no private input.
+
+The prepare stage must finish the build and verify the app before the supervisor
+writes `DICTATE-CAPABILITY-READY-1` plus LF and closes the ready pipe. The
+launcher has 90 seconds to deliver one frame with a four-byte big-endian length,
+32 to 256 ASCII bytes and EOF. The supervisor verifies the product key format
+and pinned digest, closes the input and writes the grant directly into the
+staged app's Resources. The signing stage runs only after that succeeds.
+Failure ends this attempt. There is no host-file or key-value fallback.
+
+The resulting DMG contains a revocable dictionary-only grant. Keep it in the
+private distribution channel. Retained evidence excludes the app resource,
+raw private input and temporary notarization archive.
+
 ## Required checks and retained evidence
 
-The release keeps this sequence: exact 180 synthetic tests and a genuine producer
+The release keeps this sequence: exact 196 synthetic tests and a genuine producer
 fixture; pinned Whisper framework build; SDK package resolution and genuine
 `Package.resolved`; frozen package versions during the app build; zero compiler
 exit plus build-success marker; actual app bundle/version/build and no upstream
@@ -109,28 +123,19 @@ hash, actual bundle build and both Apple Accepted receipts. An exit code alone
 is not migration proof. Do not retry an unknown notarization/job without reading
 its existing submission and cleanup state.
 
-## Remaining migration work
+## Private distribution
 
-The prepared branch removes its sole Apple workflow and rejects
-`GITHUB_ACTIONS=true` in both release entry points. The default branches' workflow
-state and queued jobs still require readback at adoption; source deletion alone
-does not retire historical dispatch paths. Do not alter runner credentials.
-
-The actual existing Orca automation's worktree and conversation-reuse setting
-must be read back before completion. No automation is created or modified here.
-The preparation readback found the old finite first-dictation probe disabled on
-the Dictate lane with conversation reuse enabled. The only active Dictate-repo
-automation was worktree maintenance on the main checkout, with reuse disabled.
-Neither is a verified active release automation. Both were left unchanged;
-do not repurpose or reactivate them as a build wake without separate authority.
-The common source publication, exact merged commit, native proof, actual Apple
-receipts, old workflow retirement and automation readback are all separate required
-evidence. Until then this is prepared source, with execution pending.
+Check the launcher result for a zero remote exit and
+`adapter_and_cleanup_verified`. Match the release receipt to the merge SHA,
+build, bundle ID and verified DMG checksum. Use the Jamf auto-update route
+only for an authorized fleet release. Check the installed and running build
+on each target Mac and compare the current publication digest and aggregate
+term count with Support. Keep publication contents private.
 
 ## Unsigned full-app compile
 
 `/bin/bash scripts/forit-mini-compile.sh` (or `--plan`) only prints a plan. The
-owner-registered, exact-source `macos-compile` route runs it with `--execute` in
+registered, exact-source `macos-compile` route runs it with `--execute` in
 the existing slot/Common job, using Xcode 27.2 Release, both arm64 and x86_64,
 the committed package lock/netrc resolver and existing pinned Whisper helper.
 It allocates no build number and performs no signing, packaging, install or app
@@ -142,5 +147,5 @@ compiler failure is unrun, and dependency failures can prevent later diagnostics
 Full logs and `build/forit-compile/receipt.json` retain actual exits, all observed
 error lines, exact source/pin hashes and genuine `lipo` architecture output.
 Missing evidence, any error or nonzero exit fails; timeout leaves process exit
-unknown and cleanup to the shared launcher. Only its owner registers/repins the
-route after the script, evidence helper and `scripts/forit-whisper.sh` are committed.
+unknown and cleanup to the shared launcher. Check the plan against the commit, adapter, evidence helper and
+`scripts/forit-whisper.sh` hashes before execution.

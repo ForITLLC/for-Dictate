@@ -49,8 +49,6 @@ struct VocabularyView: View {
             .appGroupedCard()
 
             Divider().padding(.vertical, 8)
-            CompanyDictionarySummaryView()
-            Divider().padding(.vertical, 8)
             SharedVocabularyView()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -14,6 +14,12 @@ final class SharedVocabularyService: ObservableObject {
 
     /// Resolver coverage only. A provider can apply an additional hint budget or
     /// ignore the hints entirely; these counts do not establish engine use.
+    @Published private var publishedCompanySources: Set<String> = []
+    func includesCompanySpelling(_ canonical: String) -> Bool {
+        let current = cache.snapshot
+        return current.permitsCompanyCorrection(at: Date())
+            && current.includedCompanySources.contains(SharedVocabularyResolver.key(canonical))
+    }
     var companyCoverage: CompanyVocabularyCoverage { cache.snapshot.companyCoverage }
     var companyActiveTermCount: Int { companyCoverage.activeTermCount }
     var companyUnsupportedTermCount: Int { companyCoverage.unsupportedTermCount }
@@ -27,6 +33,7 @@ final class SharedVocabularyService: ObservableObject {
     private var replacementLiterals: [String]? = []
     private var preferencesWarning: String?
     private var companyProjection: CompanyVocabularyProjection?
+    private var distributionVersion: String?
 
     init(files: SharedVocabularyFiles = .standard, cache: SharedVocabularyCache = .shared) {
         self.files = files
@@ -163,22 +170,40 @@ final class SharedVocabularyService: ObservableObject {
         // Revoke first, including when the replacement has identical bytes or
         // changes only account/session binding outside this projection. Every
         // captured snapshot shares the old lease and now reads its local fallback.
+        distributionVersion = nil
         companyProjection?.lease.invalidate()
         companyProjection = CompanyVocabularyProjection(snapshot: snapshot, validUntil: validUntil)
         publishSnapshot()
     }
 
+    /// A successful revalidation of identical Support content extends eligibility for new recordings.
+    /// Previously captured recordings keep their original deadline and share withdrawal of the version.
+    func setDistributionSnapshot(_ snapshot: SupportDictionaryPublication?, validity: PublicationValidity?) {
+        let lease: CompanyVocabularyLease
+        if let snapshot, let validity, validity.validUntil.timeIntervalSinceReferenceDate.isFinite,
+           let current = companyProjection?.lease, distributionVersion == snapshot.version {
+            lease = current
+        } else {
+            companyProjection?.lease.invalidate()
+            lease = .init()
+        }
+        distributionVersion = snapshot?.version
+        companyProjection = CompanyVocabularyProjection(publication: snapshot, validUntil: validity?.validUntil,
+                                                         lease: lease, validity: validity)
+        publishSnapshot()
+    }
+
     func setSuppressed(_ suppressed: Bool, term: String) throws {
         var next = preferences
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         next.suppressed.removeAll { $0 == key }
         if suppressed { next.suppressed.append(key) }
         try savePreferences(next)
     }
 
     func setOverride(source: String, spelling: String) throws {
-        let key = SharedVocabularyResolver.key(source)
-        guard catalog.terms.contains(where: { SharedVocabularyResolver.key($0) == key }) else {
+        let key = SharedVocabularyResolver.storageKey(source)
+        guard catalog.terms.contains(where: { SharedVocabularyResolver.storageKey($0) == key }) else {
             throw SharedVocabularyError.unknownSharedTerm
         }
         var next = preferences
@@ -189,7 +214,7 @@ final class SharedVocabularyService: ObservableObject {
 
     func resetPersonalChoice(for term: String) throws {
         var next = preferences
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         next.suppressed.removeAll { $0 == key }
         next.overrides.removeValue(forKey: key)
         try savePreferences(next)
@@ -237,6 +262,7 @@ final class SharedVocabularyService: ObservableObject {
         )
         if cache.snapshot != snapshot { cache.replace(with: snapshot) }
         if omittedCount != snapshot.omittedCount { omittedCount = snapshot.omittedCount }
+        if publishedCompanySources != snapshot.includedCompanySources { publishedCompanySources = snapshot.includedCompanySources }
         let coverage = snapshot.companyCoverage
         if publishedCompanyCoverage != coverage { publishedCompanyCoverage = coverage }
     }

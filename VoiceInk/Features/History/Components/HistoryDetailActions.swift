@@ -106,20 +106,22 @@ final class HistoryDetailActions: ObservableObject {
 
         Task {
             do {
-                transcription.aiEnhancementModelName =
-                    configuration.modelName ?? configuration.provider?.defaultModel
-                transcription.promptName = configuration.prompt?.title
                 let result = try await enhancementService.enhance(
                     transcription.text,
                     configuration: configuration
                 )
-                transcription.enhancedText = result.text
+                guard transcription.replaceEnhancement(result.response) else {
+                    work = nil
+                    NotificationManager.shared.showNotification(
+                        title: String(localized: "Company dictionary changed. Your previous transcript was kept."),
+                        type: .warning, duration: 3.0
+                    )
+                    return
+                }
                 transcription.aiEnhancementModelName =
                     configuration.modelName ?? configuration.provider?.defaultModel
                 transcription.promptName = result.promptName ?? configuration.prompt?.title
                 transcription.enhancementDuration = result.duration
-                transcription.aiRequestSystemMessage = result.systemMessage
-                transcription.aiRequestUserMessage = result.userMessage
                 let didUpdateStats =
                     (try? SessionMetricRecorder.updateAfterReEnhancement(of: transcription, in: modelContext)) ?? false
                 do {
