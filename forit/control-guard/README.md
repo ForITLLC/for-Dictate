@@ -1,6 +1,13 @@
-# Published 0.31.9 transition
+# Common revision
 
-Current declaration/config/phase pin is `0.31.9` /
+Use the official checkout matching the app's Package.resolved and the
+controlGuard.commonRevision in forit-app.json. Both select 0.34.0 at
+`e914760c390c7cc7cb407741229514ae1d4eec1e`. The build phases remain
+advisory. Record whether the guard actually ran and retain its reports.
+
+# Historical 0.31.9 transition
+
+The declaration/config/phase pin was `0.31.9` /
 `352f567e839b8faf61b6df5840c5275b016addce`, independently verified published.
 The app warning boundary below remains. Retain any active older-source job until
 normal settlement before dispatching this pin; no A0/GO/Core-END/recipe wait.

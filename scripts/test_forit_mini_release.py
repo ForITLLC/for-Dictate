@@ -255,6 +255,7 @@ class MiniReleaseContractTests(unittest.TestCase):
         self.assertEqual(plan["build"], "1901")
         self.assertEqual(plan["app"], "for-Dictate")
         self.assertEqual(plan["platform"], "macos")
+        self.assertEqual(plan["outerOwner"], "forit-build-submit apple")
 
     def test_plan_is_metadata_only_without_native_or_upload(self):
         result, records = self.invoke("1901", "--plan")

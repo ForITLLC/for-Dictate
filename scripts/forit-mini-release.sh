@@ -1,5 +1,5 @@
 #!/bin/bash
-# App-owned adapter for for-dev's shared Apple launcher. No SSH, Actions, queue,
+# App-owned adapter for the shared Apple launcher. No SSH, Actions, queue,
 # gate lifecycle, credential provisioning, keychain mutation or host setup lives here.
 set -euo pipefail
 
@@ -52,9 +52,9 @@ print(json.dumps({
     "app": "for-Dictate", "commit": sys.argv[1], "platform": "macos", "build": sys.argv[2],
     "channel": "Developer ID notarized DMG", "nativeExecution": False, "upload": False,
     "requiredEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
-    "outerOwner": "published for-dev mini-build.py; existing whole-job slot and Common lifecycle",
+    "outerOwner": "forit-build-submit apple",
     "tests": 196, "receipt": "build/forit-release/release-evidence.log",
-    "executionRequires": "reviewed common publication and current host capacity; no execution authorized by this plan"
+    "executionRequires": "qualified source, Mini slot, signing keychain and private launcher input"
 }, indent=2))
 PY
   exit 0
