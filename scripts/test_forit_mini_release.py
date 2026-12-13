@@ -22,6 +22,9 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "scripts/forit-mini-release.sh"
+PREPARE = {"FORIT_DICTATE_RELEASE_PHASE": "prepare"}
+PRIVATE_INPUT = ["FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD",
+                 "FORIT_DICTATE_CAPABILITY_FINGERPRINT"]
 _ORIGINAL_POPEN = subprocess.Popen
 _ALLOWED_LAUNCH = None
 _PATCHES = []
@@ -219,9 +222,9 @@ class MiniReleaseContractTests(unittest.TestCase):
             "FORIT_TEST_SOURCE_HEAD": self.head, "FORIT_TEST_UNAME": "Linux",
         }
 
-    def invoke(self, *arguments, system="Linux", actions=None, source_commit=None):
+    def invoke(self, *arguments, system="Linux", actions=None, source_commit=None, extra=None):
         global _ALLOWED_LAUNCH
-        environment = dict(self.environment, FORIT_TEST_UNAME=system)
+        environment = dict(self.environment, FORIT_TEST_UNAME=system, **(extra or {}))
         if actions is not None:
             environment["GITHUB_ACTIONS"] = actions
         if source_commit is not None:
@@ -280,8 +283,8 @@ class MiniReleaseContractTests(unittest.TestCase):
         different = ("0" if self.head[0] != "0" else "1") + self.head[1:]
         for mode in [[], ["--plan"], ["--check-only"]]:
             with self.subTest(mode=mode):
-                _, records = self.rejected(["1901", *mode], "does not match checkout HEAD",
-                                           system="Darwin", source_commit=different)
+                _, records = self.rejected(["1901", *mode], "does not match checkout HEAD", system="Darwin",
+                                           source_commit=different, extra=None if mode else PREPARE)
                 self.assertEqual(set(record["command"] for record in records), {"dirname", "git"})
                 self.assertFalse((self.scripts.parent / "build").exists())
 
@@ -289,8 +292,8 @@ class MiniReleaseContractTests(unittest.TestCase):
         for value in ["a" * 39, "a" * 41, "A" * 40, "g" * 40, " ", "a" * 40 + "\n"]:
             for mode in [[], ["--plan"], ["--check-only"]]:
                 with self.subTest(value=value, mode=mode):
-                    _, records = self.rejected(["1901", *mode], "full lowercase 40-hex SHA",
-                                               system="Darwin", source_commit=value)
+                    _, records = self.rejected(["1901", *mode], "full lowercase 40-hex SHA", system="Darwin",
+                                               source_commit=value, extra=None if mode else PREPARE)
                     self.assertEqual(set(record["command"] for record in records), {"dirname", "git"})
                     self.assertFalse((self.scripts.parent / "build").exists())
 
@@ -353,16 +356,105 @@ class MiniReleaseContractTests(unittest.TestCase):
                 self.rejected(arguments, "GitHub Actions are retired", actions="true")
 
     def test_linux_release_fails_before_native_build(self):
-        self.rejected(["1901"], "native execution requires the maintained Mac", system="Linux")
+        self.rejected(["1901"], "native execution requires the maintained Mac", system="Linux", extra=PREPARE)
 
     def test_linux_checks_fail_before_native_execution(self):
         self.rejected(["1901", "--check-only"], "native execution requires the maintained Mac", system="Linux")
 
     def test_darwin_release_requires_missing_gate(self):
-        self.rejected(["1901"], "inherited active Common gate run is required", system="Darwin")
+        self.rejected(["1901"], "inherited active Common gate run is required", system="Darwin", extra=PREPARE)
 
     def test_darwin_checks_require_missing_gate(self):
         self.rejected(["1901", "--check-only"], "inherited active Common gate run is required", system="Darwin")
+
+    def test_plan_names_both_release_phases_and_their_environment_as_the_manifest_does(self):
+        result, _ = self.invoke("1901", "--plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        manifest = json.loads((REPO / "forit/apple-release-adapter.json").read_text())
+        self.assertEqual(plan["releasePhases"], ["prepare", "deliver"])
+        self.assertEqual(manifest["releasePhases"], plan["releasePhases"])
+        self.assertEqual(manifest["phaseEnvironment"], plan["phaseEnvironment"])
+        prepare, deliver = (plan["phaseEnvironment"][phase] for phase in plan["releasePhases"])
+        self.assertEqual(prepare["refused"], ["FORIT_CODESIGN_KEYCHAIN", "NOTARY_KEY", *PRIVATE_INPUT,
+                                              "FORIT_DICTATE_INPUT_SHA256"])
+        # The prepared-app proof: the three bindings travel with deliver and with the verify call.
+        bindings = ["FORIT_DICTATE_RELEASE_JOB_ID", "FORIT_DICTATE_PACKAGING_COMMIT", "FORIT_DICTATE_INPUT_SHA256"]
+        self.assertEqual(deliver["required"][-3:], bindings)
+        self.assertFalse(set(bindings) & set(prepare["required"]))
+        proof = plan["preparedProof"]
+        self.assertEqual(manifest["preparedProof"], proof)
+        self.assertEqual(proof["command"], ["/usr/bin/python3", "-I", "-B",
+                                            "scripts/forit-package-dictionary-capability.py", "--verify-prepared", "{build}"])
+        self.assertEqual((proof["after"], proof["before"]), ("prepare", "deliver"))
+        self.assertEqual(proof["required"], ["FORIT_DICTATE_RELEASE_WORK", "FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", *bindings])
+        self.assertEqual(proof["refused"], ["FORIT_DICTATE_RELEASE_PHASE", "FORIT_CODESIGN_KEYCHAIN", "NOTARY_KEY",
+                                            *PRIVATE_INPUT])
+        self.assertEqual(proof["prints"], ["status", "jobID", "productCommit", "packagingCommit", "inputSHA256"])
+        self.assertFalse(set(prepare["required"]) & set(prepare["refused"]))
+        self.assertLessEqual({"FORIT_CODESIGN_KEYCHAIN", "FORIT_SOURCE_COMMIT", *PRIVATE_INPUT}, set(deliver["required"]))
+        for phase in (prepare, deliver):
+            self.assertLessEqual({"FORIT_DICTATE_RELEASE_PHASE", "FORIT_DICTATE_RELEASE_WORK", "FORIT_GATE_RUN"},
+                                 set(phase["required"]))
+
+    def test_release_without_a_phase_refuses_before_reading_anything(self):
+        for system in ["Linux", "Darwin"]:
+            for phase in [None, "", "release", "Prepare", "prepare ", "build"]:
+                with self.subTest(system=system, phase=phase):
+                    extra = None if phase is None else {"FORIT_DICTATE_RELEASE_PHASE": phase}
+                    _, records = self.rejected(["1901"], "needs FORIT_DICTATE_RELEASE_PHASE prepare, then deliver",
+                                               system=system, extra=extra)
+                    self.assertEqual(records, [])
+
+    def test_former_single_call_with_private_input_and_no_phase_refuses(self):
+        # Before the two phases one call took the pipes and compiled with the keychain present.
+        everything = {name: "7" for name in PRIVATE_INPUT}
+        for extra in [everything, *({name: "7"} for name in PRIVATE_INPUT), {PRIVATE_INPUT[0]: ""}]:
+            for mode in [[], ["--plan"], ["--check-only"]]:
+                with self.subTest(extra=sorted(extra), mode=mode):
+                    _, records = self.rejected(["1901", *mode], "private input is accepted only in the deliver phase",
+                                               system="Darwin", extra=extra)
+                    self.assertEqual(records, [])
+                    self.assertFalse((self.scripts.parent / "build").exists())
+
+    def test_prepare_refuses_private_input_and_a_visible_notary_key(self):
+        for name in PRIVATE_INPUT:
+            with self.subTest(name=name):
+                _, records = self.rejected(["1901"], "private input is accepted only in the deliver phase",
+                                           system="Darwin", extra=dict(PREPARE, **{name: "7"}))
+                self.assertEqual(records, [])
+        # The harness never lets a keychain variable reach a child; the packaging tests cover it.
+        for value in ["/synthetic/key.p8", ""]:
+            with self.subTest(value=value):
+                _, records = self.rejected(["1901"], "prepare phase refuses a visible signing keychain or notary key",
+                                           system="Darwin", extra=dict(PREPARE, NOTARY_KEY=value))
+                self.assertEqual(records, [])
+
+    def test_prepare_refuses_a_prepared_app_digest_and_ignores_the_other_bindings(self):
+        for value in ["c" * 64, ""]:
+            with self.subTest(value=value):
+                _, records = self.rejected(["1901"], "the prepare phase refuses FORIT_DICTATE_INPUT_SHA256",
+                                           system="Darwin", extra=dict(PREPARE, FORIT_DICTATE_INPUT_SHA256=value))
+                self.assertEqual(records, [])
+        # The job and packaging commit are not read in prepare: it goes on to its next check.
+        self.rejected(["1901"], "inherited active Common gate run is required", system="Darwin",
+                      extra=dict(PREPARE, FORIT_DICTATE_RELEASE_JOB_ID="not a job",
+                                 FORIT_DICTATE_PACKAGING_COMMIT="not a commit"))
+
+    def test_a_phase_is_refused_outside_a_release(self):
+        for phase in ["prepare", "deliver", "sign"]:
+            for mode in ["--plan", "--check-only"]:
+                with self.subTest(phase=phase, mode=mode):
+                    _, records = self.rejected(["1901", mode], "a release phase is only accepted for a release",
+                                               system="Darwin", extra={"FORIT_DICTATE_RELEASE_PHASE": phase})
+                    self.assertEqual(records, [])
+
+    def test_prepare_exports_no_signing_identity_or_notary_default(self):
+        source = self.source.decode()
+        block = source[source.index("if [[ $PHASE != prepare ]]; then"):source.index("if [[ $MODE == plan ]]")]
+        for name in ["FORIT_CODESIGN_IDENTITY", "NOTARY_KEY", "NOTARY_KEY_ID", "NOTARY_ISSUER"]:
+            self.assertEqual(source.count("export " + name + "="), 1)
+            self.assertIn("export " + name + "=", block)
 
     def test_explicit_non_actions_plan_is_allowed(self):
         result, _ = self.invoke("1901", "--plan", actions="false")

@@ -93,10 +93,19 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.dmg_hash = hashlib.sha256(data).hexdigest()
         self.write(self.dmg_name + ".sha256", self.dmg_hash + "  " + self.dmg_name + "\n")
 
-    def run_helper(self, exit_code=0, output=None):
+    job = "apple-for-Dictate-" + "a" * 12 + "-0123456789ab"
+    packaging = "c" * 40
+    digest = "d" * 64
+
+    def run_helper(self, exit_code=0, output=None, **bindings):
+        # The launcher's bindings for the prepared app; None leaves one out.
+        named = {"--job-id": self.job, "--packaging-commit": self.packaging, "--input-sha256": self.digest}
+        named.update({"--" + name.replace("_", "-"): value for name, value in bindings.items()})
+        extra = [part for name, value in named.items() if value is not None for part in (name, value)]
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return evidence.main(["--output", str(output or self.output), "--commit", self.commit,
-                                  "--build", self.build, "--version", self.version, "--exit-code", str(exit_code)])
+                                  "--build", self.build, "--version", self.version, "--exit-code", str(exit_code),
+                                  *extra])
 
     def receipt(self):
         return json.loads((self.output / evidence.RECEIPT_NAME).read_text())
@@ -117,6 +126,52 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertEqual(retained["byteCount"], len(original))
         self.assertNotIn("must never be collected", json.dumps(receipt))
         self.assertEqual((self.output / evidence.RECEIPT_NAME).stat().st_mode & 0o777, 0o600)
+
+    def test_pass_log_carries_the_four_bindings_at_top_level(self):
+        self.assertEqual(self.run_helper(), 0)
+        receipt = self.receipt()
+        self.assertEqual({name: receipt[name] for name in ("status", "jobID", "productCommit", "packagingCommit",
+                                                           "inputSHA256")},
+                         {"status": "PASS", "jobID": self.job, "productCommit": self.commit,
+                          "packagingCommit": self.packaging, "inputSHA256": self.digest})
+        # The rest of the log is what it was: same schema, request, complete evidence and the disk image.
+        self.assertEqual(receipt["schema"], "forit.dictate.release-evidence.v1")
+        self.assertEqual(receipt["request"], {"app": "for-Dictate", "platform": "macos", "bundleId": "io.forit.dictate",
+                                              "commit": self.commit, "build": self.build, "version": self.version})
+        self.assertIs(receipt["evidenceComplete"], True)
+        self.assertEqual({name: receipt["dmg"][name] for name in ("path", "byteCount", "sha256")},
+                         {"path": self.dmg_name, "byteCount": len(b"synthetic DMG fixture; never a signed artifact\x00"),
+                          "sha256": self.dmg_hash})
+
+    def test_pass_requires_each_binding_and_a_fail_log_carries_the_known_ones(self):
+        cases = {"job_id": ("jobID", [None, "", "apple-for-Dictate-" + "b" * 12 + "-0123456789ab", self.job + "c",
+                                      self.job.upper(), self.job + "\n", "apple-for-Notes-" + "a" * 12 + "-0123456789ab"]),
+                 "packaging_commit": ("packagingCommit", [None, "", "c" * 39, "C" * 40, "c" * 64, "main", "c" * 40 + "\n"]),
+                 "input_sha256": ("inputSHA256", [None, "", "d" * 63, "D" * 64, "d" * 40, "d" * 64 + "\n"])}
+        for argument, (field, values) in cases.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    # A release that exited 0 without the binding is not a PASS, and the helper says so.
+                    self.assertEqual(self.run_helper(**{argument: value}), 1)
+                    receipt = self.receipt()
+                    self.assertEqual(receipt["status"], "FAIL")
+                    self.assertNotIn(field, receipt)
+                    self.assertIn(field + ": release binding is missing or malformed", receipt["validationErrors"])
+                    known = {"jobID": self.job, "productCommit": self.commit, "packagingCommit": self.packaging,
+                             "inputSHA256": self.digest}
+                    del known[field]
+                    self.assertEqual({name: receipt.get(name) for name in known}, known)
+        # A failure before deliver knows the product commit only.
+        self.assertEqual(self.run_helper(exit_code=9, job_id=None, packaging_commit=None, input_sha256=None), 0)
+        receipt = self.receipt()
+        self.assertEqual((receipt["status"], receipt["productCommit"], receipt["exitCode"]), ("FAIL", self.commit, 9))
+        for field in ("jobID", "packagingCommit", "inputSHA256"):
+            self.assertNotIn(field, receipt)
+        # A failed sign stage knows all four.
+        self.assertEqual(self.run_helper(exit_code=23), 0)
+        receipt = self.receipt()
+        self.assertEqual((receipt["status"], receipt["jobID"], receipt["productCommit"], receipt["packagingCommit"],
+                          receipt["inputSHA256"]), ("FAIL", self.job, self.commit, self.packaging, self.digest))
 
     def test_success_requires_every_curated_file(self):
         for name in evidence.FILES:
