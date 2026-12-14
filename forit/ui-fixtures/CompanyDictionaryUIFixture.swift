@@ -5,7 +5,123 @@ import ForITCommon
 import Foundation
 import SwiftUI
 
-private enum FixtureFailure: Error { case invalidInput, assertion(String), actionUnavailable(String) }
+/// Closed failure vocabulary. `fixture-failure.json` carries one phase and one
+/// reason from these lists and no free text. scripts/check-company-dictionary-ui.py
+/// lists the same codes in the same order and its portable tests compare both files.
+private enum FixturePhase: String {
+    case input = "input"
+    case preflight = "model_preflight"
+    case window = "window"
+    case interface = "interface"
+    case refresh = "model_refresh"
+    case capture = "capture"
+}
+
+private enum FixtureReason: String, Error {
+    case invalidInput = "invalid_input"
+    case outputDirectory = "output_directory"
+    case captureDirectory = "capture_directory"
+    case syntheticData = "synthetic_data"
+    case unexpectedRequest = "unexpected_request"
+    case modelState = "model_state"
+    case modelPublication = "model_publication"
+    case modelTermCount = "model_term_count"
+    case modelActiveCount = "model_active_count"
+    case modelIncludedCount = "model_included_count"
+    case modelExclusion = "model_exclusion"
+    case modelWithdrawal = "model_withdrawal"
+    case surfaceNotOrdinary = "surface_not_ordinary"
+    case initialSurfaceTimeout = "initial_surface_timeout"
+    case statusTimeout = "status_timeout"
+    case coverageTimeout = "coverage_timeout"
+    case termTimeout = "term_timeout"
+    case emptyListTimeout = "empty_list_timeout"
+    case previousTermTimeout = "previous_term_timeout"
+    case updatedTermTimeout = "updated_term_timeout"
+    case searchUnavailable = "search_unavailable"
+    case keyWindowMissing = "key_window_missing"
+    case keyEventUnavailable = "key_event_unavailable"
+    case searchTimeout = "search_timeout"
+    case exclusionTimeout = "exclusion_timeout"
+    case sectionUnavailable = "section_unavailable"
+    case pressUnavailable = "press_unavailable"
+    case sectionTimeout = "section_timeout"
+    case accountInterface = "account_interface_present"
+    case finalSurfaceTimeout = "final_surface_timeout"
+    case resultWrite = "result_write"
+    case harnessArguments = "harness_arguments"
+    case harnessFixture = "harness_fixture"
+    case harnessSurface = "harness_surface"
+    case harnessWindow = "harness_window"
+    case harnessDirectory = "harness_directory"
+    case harnessOutputExists = "harness_output_exists"
+    case harnessWrite = "harness_write"
+    case harnessOther = "harness_other"
+    case harnessUnhandled = "harness_unhandled"
+    case otherError = "other_error"
+
+    /// The shared capture harness reports payload-free cases; only their names are read.
+    static func harness(_ error: Error) -> FixtureReason {
+        switch String(describing: error) {
+        case "invalidArguments": return .harnessArguments
+        case "unknownFixture": return .harnessFixture
+        case "wrongSurface": return .harnessSurface
+        case "invalidWindow": return .harnessWindow
+        case "invalidOutputDirectory": return .harnessDirectory
+        case "outputExists": return .harnessOutputExists
+        case "outputWriteFailed": return .harnessWrite
+        default: return .harnessOther
+        }
+    }
+}
+
+/// Model facts a caller can compare without reading any interface text.
+private struct ModelState: Equatable {
+    let state: String
+    let terms: Int
+    let active: Int
+    let included: Int
+
+    var record: [String: Any] {
+        ["state": state, "termCount": terms, "activeTermCount": active, "includedTermCount": included]
+    }
+
+    static func name(_ state: SupportCompanyDictionary.State) -> String {
+        switch state {
+        case .loading: return "loading"
+        case .unavailable: return "unavailable"
+        case .offline: return "offline"
+        case .ready: return "ready"
+        }
+    }
+}
+
+/// The state each synthetic response sequence must produce. One row per line:
+/// the portable tests read these rows and compare them with the driver's table.
+private enum FixtureModel {
+    /// Before any window exists.
+    static let initial: [String: ModelState] = [
+        "full": .init(state: "ready", terms: 3, active: 3, included: 3),
+        "loading": .init(state: "loading", terms: 0, active: 0, included: 0),
+        "unavailable": .init(state: "unavailable", terms: 0, active: 0, included: 0),
+        "offline": .init(state: "offline", terms: 3, active: 3, included: 3),
+        "empty": .init(state: "ready", terms: 0, active: 0, included: 0),
+        "search": .init(state: "ready", terms: 3, active: 3, included: 3),
+        "observed-search": .init(state: "ready", terms: 3, active: 3, included: 3),
+        "longnames": .init(state: "ready", terms: 1, active: 1, included: 0),
+        "term-budget": .init(state: "ready", terms: 280, active: 280, included: 256),
+        "byte-budget": .init(state: "ready", terms: 55, active: 55, included: 41),
+        "updated": .init(state: "ready", terms: 3, active: 3, included: 3),
+        "withdrawn": .init(state: "ready", terms: 3, active: 3, included: 3),
+        "navigation": .init(state: "ready", terms: 3, active: 3, included: 3),
+    ]
+    /// After the second synthetic response reaches the open Dictionary. A
+    /// withdrawal leaves no company term held, active or included.
+    static let refreshed: [String: ModelState] = [
+        "updated": .init(state: "ready", terms: 1, active: 1, included: 1),
+        "withdrawn": .init(state: "unavailable", terms: 0, active: 0, included: 0),
+    ]
+}
 
 @MainActor
 private struct FixtureHost: View {
@@ -27,10 +143,13 @@ private struct FixtureHost: View {
 private actor FixtureTransport: CompanyDictionaryTransport {
     private var responses: [CompanyDictionaryHTTPResponse]
     private(set) var requests = 0
+    private(set) var unexpected = 0
     init(_ responses: [CompanyDictionaryHTTPResponse]) { self.responses = responses }
     func send(_ request: CompanyDictionaryRequest) async throws -> CompanyDictionaryHTTPResponse {
         guard case .distribution = request.endpoint, !responses.isEmpty else {
-            throw FixtureFailure.assertion("Unexpected synthetic distribution request")
+            // The client absorbs this error; the count lets the model check name it.
+            unexpected += 1
+            throw FixtureReason.unexpectedRequest
         }
         requests += 1
         return responses.removeFirst()
@@ -126,51 +245,42 @@ private enum OwnUI {
     static func press(_ node: AXNode) throws {
         let selector = NSSelectorFromString("accessibilityPerformPress")
         guard node.element.responds(to: selector), let implementation = node.element.method(for: selector) else {
-            throw FixtureFailure.actionUnavailable(node.identifier.isEmpty ? node.label : node.identifier)
+            throw FixtureReason.pressUnavailable
         }
         typealias Action = @convention(c) (AnyObject, Selector) -> Bool
         let action = unsafeBitCast(implementation, to: Action.self)
-        guard action(node.element, selector) else { throw FixtureFailure.actionUnavailable(node.label) }
-    }
-    static func press(identifier: String) throws {
-        guard let node = nodes().first(where: { $0.identifier == identifier }) else {
-            throw FixtureFailure.actionUnavailable(identifier)
-        }
-        try press(node)
+        guard action(node.element, selector) else { throw FixtureReason.pressUnavailable }
     }
     static func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
         guard let window = NSApp.keyWindow, NSApp.windows.contains(where: { $0 === window }) else {
-            throw FixtureFailure.actionUnavailable("fixture key window")
+            throw FixtureReason.keyWindowMissing
         }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                isARepeat: false, keyCode: code) else { throw FixtureFailure.invalidInput }
+                isARepeat: false, keyCode: code) else { throw FixtureReason.keyEventUnavailable }
             NSApp.sendEvent(event)
         }
     }
     static func search(_ text: String) throws {
         guard let field = nodes().first(where: { $0.identifier == "dictate.companyDictionary.search" }) else {
-            throw FixtureFailure.actionUnavailable("search")
+            throw FixtureReason.searchUnavailable
         }
         let selector = NSSelectorFromString("setAccessibilityFocused:")
         guard field.element.responds(to: selector), let implementation = field.element.method(for: selector) else {
-            throw FixtureFailure.actionUnavailable("search focus")
+            throw FixtureReason.searchUnavailable
         }
         typealias Focus = @convention(c) (AnyObject, Selector, Bool) -> Void
         unsafeBitCast(implementation, to: Focus.self)(field.element, selector, true)
         try key("a", code: 0, modifiers: .command)
         for character in text { try key(String(character), code: 0) }
     }
-    static func wait(_ transition: String, details: (() -> String)? = nil,
-                     _ condition: @MainActor () -> Bool) async throws {
+    /// A bounded wait names its own closed reason; no transition text is composed.
+    static func wait(_ reason: FixtureReason, _ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while !condition() {
-            guard ContinuousClock.now < deadline else {
-                let detail = details.map { ": " + $0() } ?? ""
-                throw FixtureFailure.assertion("UI transition timed out while waiting for " + transition + detail)
-            }
+            guard ContinuousClock.now < deadline else { throw reason }
             try await Task.sleep(for: .milliseconds(25))
         }
     }
@@ -181,12 +291,36 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var interactions: [[String: String]] = []
     private var ownedOutput: URL?
+    private var phase = FixturePhase.input
+    private var fixtureName: String?
+    private var expectedModel: ModelState?
+    private var observedModel: ModelState?
+    private var surfaceDetail: [String: Any]?
+
+    /// Compare the model with its expected synthetic state before the interface
+    /// is driven, so a model fault is never reported as an interface timeout.
+    private func verifyModel(_ expected: ModelState, version: String?, dictionary: SupportCompanyDictionary,
+                             vocabulary: SharedVocabularyService, transport: FixtureTransport) async throws {
+        let coverage = vocabulary.companyCoverage
+        let observed = ModelState(state: ModelState.name(dictionary.state),
+                                  terms: dictionary.snapshot?.terms.count ?? 0,
+                                  active: coverage.activeTermCount, included: coverage.includedTermCount)
+        expectedModel = expected
+        observedModel = observed
+        let unexpected = await transport.unexpected
+        guard unexpected == 0 else { throw FixtureReason.unexpectedRequest }
+        guard observed.state == expected.state else { throw FixtureReason.modelState }
+        guard dictionary.snapshot?.version == version else { throw FixtureReason.modelPublication }
+        guard observed.terms == expected.terms else { throw FixtureReason.modelTermCount }
+        guard observed.active == expected.active else { throw FixtureReason.modelActiveCount }
+        guard observed.included == expected.included else { throw FixtureReason.modelIncludedCount }
+    }
 
     private func prepareSurface(parent: NSWindow, size: CGSize, appearance: NSAppearance,
-                                dark: Bool, phase: String) async throws -> NSWindow {
+                                dark: Bool, reason: FixtureReason) async throws -> NSWindow {
         let target = parent.sheets.last(where: \.isVisible) ?? parent
         guard target.level == .normal, NSApp.windows.contains(where: { $0 === target }) else {
-            throw FixtureFailure.assertion("Actual own window/sheet is not a supported ordinary surface")
+            throw FixtureReason.surfaceNotOrdinary
         }
         target.appearance = appearance
         target.setContentSize(size)
@@ -194,14 +328,19 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         var lastResize = ContinuousClock.now
         var resizeRequests = 1
         var matchingSince: ContinuousClock.Instant?
-        try await OwnUI.wait(phase, details: {
-            let actualSize = target.contentView?.frame.size
-            let actualTheme = target.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])?.rawValue ?? "none"
-            return "window \(target.windowNumber), parent \(parent.windowNumber), "
-                + "sheet \(target.sheetParent != nil), visible \(target.isVisible), key \(target.isKeyWindow), "
-                + "content \(String(describing: actualSize)), requested \(size), resize requests \(resizeRequests), "
-                + "appearance \(actualTheme), requested \(appearance.name.rawValue)"
-        }) {
+        defer {
+            // Numbers and flags only, kept beside the closed record for a reviewer.
+            let actual = target.contentView?.frame.size ?? .zero
+            surfaceDetail = [
+                "windowNumber": target.windowNumber, "parentWindowNumber": parent.windowNumber,
+                "isSheet": target.sheetParent != nil, "isVisible": target.isVisible, "isKey": target.isKeyWindow,
+                "contentWidthPoints": Double(actual.width), "contentHeightPoints": Double(actual.height),
+                "requestedWidthPoints": Double(size.width), "requestedHeightPoints": Double(size.height),
+                "resizeRequests": resizeRequests, "requestedDark": dark,
+                "effectiveDark": target.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == NSAppearance.Name.darkAqua,
+            ]
+        }
+        try await OwnUI.wait(reason) {
             let now = ContinuousClock.now
             let actualSize = target.contentView?.frame.size
             if actualSize != size {
@@ -245,42 +384,52 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
               let outputText = ProcessInfo.processInfo.environment["FORIT_COMPANY_UI_OUTPUT"],
               outputText.hasPrefix("/"),
               let captureText = ProcessInfo.processInfo.environment["FORIT_COMPANY_UI_CAPTURE"],
-              captureText.hasPrefix("/") else { throw FixtureFailure.invalidInput }
+              captureText.hasPrefix("/") else { throw FixtureReason.invalidInput }
         let keys: Set<String> = ["-forit-fixture", "-forit-shot", "-forit-appearance", "-forit-window", "-forit-settle"]
         var options: [String: String] = [:]
         for index in stride(from: 1, to: args.count, by: 2) {
-            guard keys.contains(args[index]), options[args[index]] == nil else { throw FixtureFailure.invalidInput }
+            guard keys.contains(args[index]), options[args[index]] == nil else { throw FixtureReason.invalidInput }
             options[args[index]] = args[index + 1]
         }
         guard let fixture = options["-forit-fixture"], let look = options["-forit-appearance"],
               ["light", "dark"].contains(look), let sizeText = options["-forit-window"],
               ["900x600", "1600x1000"].contains(sizeText), options["-forit-shot"] == "screen.png",
-              options["-forit-settle"] == "3" else { throw FixtureFailure.invalidInput }
+              options["-forit-settle"] == "3" else { throw FixtureReason.invalidInput }
         let output = URL(fileURLWithPath: outputText, isDirectory: true)
         guard output.path == outputText,
               output.resolvingSymlinksInPath().path == outputText,
-              try output.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw FixtureFailure.assertion("Fixture output must be an existing canonical cell directory")
+              (try? output.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+            throw FixtureReason.outputDirectory
         }
         ownedOutput = output
         let capture = output.appendingPathComponent("native", isDirectory: true)
         guard capture.path == captureText,
               capture.resolvingSymlinksInPath().path == captureText,
-              try capture.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw FixtureFailure.assertion("Native capture must be the owned cell's canonical native directory")
+              (try? capture.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+            throw FixtureReason.captureDirectory
         }
         let dimensions = sizeText.split(separator: "x").compactMap { Double($0) }
         let requestedSize = CGSize(width: dimensions[0], height: dimensions[1])
         guard let appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) else {
-            throw FixtureFailure.invalidInput
+            throw FixtureReason.invalidInput
         }
         NSApp.appearance = appearance // Before constructing views or exercising controls.
         let allowed = ["full", "loading", "unavailable", "offline", "empty", "search", "observed-search", "longnames", "term-budget", "byte-budget", "updated", "withdrawn", "navigation"]
-        guard allowed.contains(fixture) else { throw FixtureFailure.invalidInput }
-        let body = try FixtureData.body(fixture: fixture)
-        let snapshot = try JSONDecoder().decode(SupportDictionaryPublication.self, from: body)
-        let updated = try FixtureData.body(fixture: fixture, replacement: true)
-        let replacement = try JSONDecoder().decode(SupportDictionaryPublication.self, from: updated)
+        guard allowed.contains(fixture), let initial = FixtureModel.initial[fixture] else {
+            throw FixtureReason.invalidInput
+        }
+        fixtureName = fixture // Recorded only once it is one of the finite names above.
+        let body: Data
+        let snapshot: SupportDictionaryPublication
+        let updated: Data
+        let replacement: SupportDictionaryPublication
+        do {
+            body = try FixtureData.body(fixture: fixture)
+            snapshot = try JSONDecoder().decode(SupportDictionaryPublication.self, from: body)
+            updated = try FixtureData.body(fixture: fixture, replacement: true)
+            replacement = try JSONDecoder().decode(SupportDictionaryPublication.self, from: updated)
+        } catch { throw FixtureReason.syntheticData }
+        phase = .preflight
         func ok(_ bytes: Data, _ version: String) -> CompanyDictionaryHTTPResponse {
             .init(status: 200, headers: ["ETag": version, "Content-Type": "application/json"], body: bytes)
         }
@@ -302,12 +451,21 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             vocabulary.setDistributionSnapshot(value, validity: expiry)
         }
         if fixture != "loading" { await dictionary.refresh() }
-        if fixture == "offline" {
-            await dictionary.refresh()
-            guard dictionary.state == .offline, dictionary.snapshot?.version == snapshot.version else {
-                throw FixtureFailure.assertion("503 after a current publication did not show the offline copy")
+        if fixture == "offline" { await dictionary.refresh() } // A 503 after a current publication.
+        // Every expected count, the held publication and the exclusion are compared
+        // here, before any window exists and before the interface is driven.
+        let held = initial.state == "ready" || initial.state == "offline"
+        try await verifyModel(initial, version: held ? snapshot.version : nil, dictionary: dictionary,
+                              vocabulary: vocabulary, transport: transport)
+        if ["longnames", "term-budget", "byte-budget"].contains(fixture) {
+            guard let excluded = snapshot.terms.last,
+                  !vocabulary.includesCompanySpelling(excluded.canonicalSpelling),
+                  vocabulary.companyCoverage.omittedTermCount > 0 else {
+                throw FixtureReason.modelExclusion
             }
         }
+        interactions.append(["name": "synthetic model state verified before any window exists", "status": "observed"])
+        phase = .window
         let surface = FixtureHost(dictionary: dictionary, vocabulary: vocabulary)
         let hosting = NSHostingView(rootView: surface)
         let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 100, y: 100), size: requestedSize),
@@ -320,7 +478,8 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         try await Task.sleep(for: .milliseconds(250))
         _ = try await prepareSurface(parent: window, size: requestedSize, appearance: appearance,
-                                     dark: look == "dark", phase: "initial dictionary window geometry and appearance")
+                                     dark: look == "dark", reason: .initialSurfaceTimeout)
+        phase = .interface
 
         let rowPrefix = "dictate.companyDictionary.term."
         let excludedPrefix = "dictate.companyDictionary.excluded."
@@ -335,7 +494,8 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
                 return window.frame.contains(frame)
             }
         }
-        func verifySummary(_ state: SupportCompanyDictionary.State) async throws {
+        /// The interface must show the model state that was already verified.
+        func verifySummary(_ state: SupportCompanyDictionary.State, model: ModelState) async throws {
             let expected: String
             switch state {
             case .loading: expected = "Checking ForIT Support for company terms…"
@@ -343,71 +503,70 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             case .offline: expected = "Using the saved company terms. They may be out of date until ForIT Support is available."
             case .ready: expected = "Synced with ForIT Support"
             }
-            try await OwnUI.wait("accessible dictionary status matches the expected state") {
+            try await OwnUI.wait(.statusTimeout) {
                 dictionary.state == state && reads("dictate.companyDictionary.status", expected)
             }
-            if let total = dictionary.snapshot?.terms.count, total > 0 {
-                let expectedCounts: (Int, Int)
-                switch fixture {
-                case "longnames": expectedCounts = (0, 1)
-                case "term-budget": expectedCounts = (256, 280)
-                case "byte-budget": expectedCounts = (41, 55) // 144 UTF-8 bytes plus two separator bytes
-                case "updated" where dictionary.snapshot?.version == replacement.version: expectedCounts = (1, 1)
-                default: expectedCounts = (3, 3)
-                }
-                let (count, published) = expectedCounts
-                guard total == published, vocabulary.companyCoverage.includedTermCount == count else {
-                    throw FixtureFailure.assertion("Unexpected synthetic coverage")
-                }
-                let coverage = "\(count) of \(total) company terms included in your vocabulary"
-                try await OwnUI.wait("accessible coverage matches the resolved vocabulary") {
+            if model.terms > 0 {
+                let coverage = "\(model.included) of \(model.terms) company terms included in your vocabulary"
+                try await OwnUI.wait(.coverageTimeout) {
                     reads("dictate.companyDictionary.coverage", coverage)
                 }
             }
             interactions.append(["name": "verified accessible status and coverage for \(state)", "status": "observed"])
         }
+        var currentModel = initial
+        var currentVersion: String? = held ? snapshot.version : nil
         switch fixture {
-        case "loading": try await verifySummary(.loading)
-        case "unavailable": try await verifySummary(.unavailable)
-        case "offline": try await verifySummary(.offline)
-        default: try await verifySummary(.ready)
+        case "loading": try await verifySummary(.loading, model: initial)
+        case "unavailable": try await verifySummary(.unavailable, model: initial)
+        case "offline": try await verifySummary(.offline, model: initial)
+        default: try await verifySummary(.ready, model: initial)
         }
         if ["full", "offline", "search", "observed-search", "longnames", "updated", "withdrawn", "navigation"].contains(fixture) {
-            try await OwnUI.wait("company canonical spelling appears directly") { visible(originalID) }
+            try await OwnUI.wait(.termTimeout) { visible(originalID) }
             interactions.append(["name": "canonical spelling present on initial Dictionary section", "status": "observed"])
         }
         if fixture == "empty" {
-            try await OwnUI.wait("empty company list") { visible("dictate.companyDictionary.empty") }
+            try await OwnUI.wait(.emptyListTimeout) { visible("dictate.companyDictionary.empty") }
         }
         if fixture == "updated" || fixture == "withdrawn" {
+            guard let refreshed = FixtureModel.refreshed[fixture] else { throw FixtureReason.invalidInput }
+            phase = .refresh
             await dictionary.refresh()
-            try await OwnUI.wait("previous spelling leaves after a new distribution response") { !visible(originalID) }
-            try await verifySummary(fixture == "updated" ? .ready : .unavailable)
+            // Compare the model first; the interface waits below then show only rendering.
+            currentModel = refreshed
+            currentVersion = fixture == "updated" ? replacement.version : nil
+            try await verifyModel(refreshed, version: currentVersion, dictionary: dictionary,
+                                  vocabulary: vocabulary, transport: transport)
+            if fixture == "withdrawn", let first = snapshot.terms.first {
+                // Ended access must leave no company spelling in the vocabulary.
+                guard !vocabulary.includesCompanySpelling(first.canonicalSpelling) else {
+                    throw FixtureReason.modelWithdrawal
+                }
+            }
+            interactions.append(["name": "synthetic model state verified after the second response", "status": "observed"])
+            phase = .interface
+            try await OwnUI.wait(.previousTermTimeout) { !visible(originalID) }
+            try await verifySummary(fixture == "updated" ? .ready : .unavailable, model: refreshed)
             if fixture == "updated" {
-                try await OwnUI.wait("updated canonical spelling appears") { visible(changedID) }
-            } else {
-                guard dictionary.snapshot == nil else { throw FixtureFailure.assertion("withdrawn terms retained") }
+                try await OwnUI.wait(.updatedTermTimeout) { visible(changedID) }
             }
             interactions.append(["name": "cloud revision or withdrawal updates the open Dictionary", "status": "observed"])
         }
         if fixture == "search" || fixture == "observed-search" {
             try OwnUI.search(fixture == "search" ? "ember wash" : "amber wosh")
-            try await OwnUI.wait("keyboard alias search filters terms") {
+            try await OwnUI.wait(.searchTimeout) {
                 visible(rowPrefix + snapshot.terms[1].id) && !visible(originalID)
             }
             interactions.append(["name": "keyboard search matches a spoken form", "status": "observed"])
         }
         if ["longnames", "term-budget", "byte-budget"].contains(fixture) {
-            guard let excluded = snapshot.terms.last,
-                  !vocabulary.includesCompanySpelling(excluded.canonicalSpelling),
-                  vocabulary.companyCoverage.omittedTermCount > 0 else {
-                throw FixtureFailure.assertion("Synthetic term was expected to exceed a local limit")
-            }
+            guard let excluded = snapshot.terms.last else { throw FixtureReason.modelExclusion }
             if fixture != "longnames" {
                 let query = fixture == "term-budget" ? "Fablegrain 279" : "Fablegrain 054"
                 try OwnUI.search(query)
             }
-            try await OwnUI.wait("read-only source spelling and exclusion both visible") {
+            try await OwnUI.wait(.exclusionTimeout) {
                 let reason = fixture == "longnames"
                     ? "Read only. This spelling exceeds the limits for local correction and enhancement."
                     : "Read only. Excluded by your vocabulary choices or the combined vocabulary limit."
@@ -421,21 +580,25 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             for (title, id) in [("Personal vocabulary", "fixture.personal"), ("Replacements", "fixture.replacements"),
                                 ("Company terms", originalID)] {
                 guard let segment = OwnUI.nodes().first(where: { $0.text.contains(title) && ($0.role == "AXRadioButton" || $0.role == "AXButton") })
-                else { throw FixtureFailure.actionUnavailable(title) }
+                else { throw FixtureReason.sectionUnavailable }
                 try OwnUI.press(segment)
-                try await OwnUI.wait("switch to " + title) { visible(id) }
+                try await OwnUI.wait(.sectionTimeout) { visible(id) }
             }
             interactions.append(["name": "native sections switch and return to company terms", "status": "observed"])
         }
         let nodes = OwnUI.nodes()
         let forbidden = ["connect company dictionary", "sign in", "sign out", "connect account"]
         guard window.attachedSheet == nil, !nodes.contains(where: { $0.text.contains { forbidden.contains($0.lowercased()) } }) else {
-            throw FixtureFailure.assertion("Unexpected account setup UI")
+            throw FixtureReason.accountInterface
         }
         interactions.append(["name": "no account action or sign-in prompt", "status": "observed"])
+        phase = .capture
         let capturedSurface = try await prepareSurface(parent: window, size: requestedSize,
                                                        appearance: appearance, dark: look == "dark",
-                                                       phase: "final capture window geometry and appearance")
+                                                       reason: .finalSurfaceTimeout)
+        // The recorded model is the one last compared, not a later reading.
+        try await verifyModel(currentModel, version: currentVersion, dictionary: dictionary,
+                              vocabulary: vocabulary, transport: transport)
         let evidence: [String: Any] = [
             "schema": "forit.dictate.company-ui-fixture.v1", "fixture": fixture,
             "sourceCommit": ProcessInfo.processInfo.environment["FORIT_SOURCE_COMMIT"] ?? "",
@@ -449,26 +612,45 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             "syntheticOnly": true, "syntheticCloudRequests": await transport.requests,
             "hostKeychainAdapter": "not in fixture", "credentialInput": "synthetic fixture only",
             "termCount": dictionary.snapshot?.terms.count ?? 0,
+            "modelState": (observedModel ?? currentModel).record, "expectedModelState": currentModel.record,
             "interactions": interactions, "hierarchy": OwnUI.nodes().map(\.record),
             "capture": "pending shared own-window-server receipt",
             "unexercised": ["full app window chrome and sidebar", "VoiceOver operation", "full Tab order", "production network"],
         ]
-        try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys])
-            .write(to: output.appendingPathComponent("fixture-result.json"), options: .atomic)
+        do {
+            try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys])
+                .write(to: output.appendingPathComponent("fixture-result.json"), options: .atomic)
+        } catch { throw FixtureReason.resultWrite }
         let fixtures = Dictionary(uniqueKeysWithValues: allowed.map { ($0, ForITStandaloneMacHarness.SurfaceKind.ordinaryWindow) })
-        guard try ForITStandaloneMacHarness.runIfRequested(allowedFixtures: fixtures, outputDirectory: capture,
-            makeSurface: { _ in .ordinaryWindow(capturedSurface) }) else {
-            throw FixtureFailure.assertion("Published Debug harness did not handle the finite request")
-        }
+        let handled: Bool
+        do {
+            handled = try ForITStandaloneMacHarness.runIfRequested(allowedFixtures: fixtures, outputDirectory: capture,
+                makeSurface: { _ in .ordinaryWindow(capturedSurface) })
+        } catch { throw FixtureReason.harness(error) }
+        guard handled else { throw FixtureReason.harnessUnhandled }
     }
 
+    /// The closed record is written first and alone. Review detail, which holds
+    /// only synthetic interface text, goes to a separate file a caller need not read.
     private func writeFailure(_ error: Error) {
         fputs("Company UI fixture failed; inspect retained fixture-failure.json.\n", stderr)
         guard let ownedOutput else { return }
-        let value: [String: Any] = ["error": String(describing: error), "hierarchy": OwnUI.nodes().map(\.record),
-                                    "interactions": interactions]
+        let reason = (error as? FixtureReason) ?? .otherError
+        var value: [String: Any] = ["schema": "forit.dictate.company-ui-fixture-failure.v2", "status": "FAIL",
+                                    "phase": phase.rawValue, "reason": reason.rawValue,
+                                    "interactionCount": interactions.count]
+        if let fixtureName { value["fixture"] = fixtureName }
+        if let expectedModel, let observedModel {
+            value["expectedModelState"] = expectedModel.record
+            value["modelState"] = observedModel.record
+        }
         if let bytes = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
             try? bytes.write(to: ownedOutput.appendingPathComponent("fixture-failure.json"), options: .atomic)
+        }
+        var detail: [String: Any] = ["hierarchy": OwnUI.nodes().map(\.record), "interactions": interactions]
+        if let surfaceDetail { detail["surface"] = surfaceDetail }
+        if let bytes = try? JSONSerialization.data(withJSONObject: detail, options: [.prettyPrinted, .sortedKeys]) {
+            try? bytes.write(to: ownedOutput.appendingPathComponent("fixture-failure-detail.json"), options: .atomic)
         }
     }
 }
