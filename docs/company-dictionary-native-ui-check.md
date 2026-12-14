@@ -23,9 +23,13 @@ The retained artifacts are `build/forit-ui-check/receipt.json` and `build/forit-
 `forit/company-ui-check-contract.json` is the contract of this check. It lists what a caller must know to run the check and read its results:
 
 - the modes the fixture offers, with one line on what each means, and under `accessModes` the two that show access delivered (`full`) and access ended (`withdrawn`);
-- the entry points: the script the route runs, the driver and the `--plan` call;
+- the entry points: the script the route runs, the driver and the `--plan` call, and under `entryPoints.requiredEnvironment` the three environment names the route requires of its caller: the commit of the checkout, the caller's gate run directory and the Common checkout;
 - the fixture process: its sources, product name, bundle identifier, arguments and environment names;
+- what it takes to compile and start the fixture straight from `fixture.sources`: the Swift tools version, platform floor, language mode and Common product under `fixture.package`, the `LSUIElement` setting under `fixture.infoPlist`, and `fixture.captureDirectory` with its rule;
 - the result file names and their schema ids;
+- the receipt under `results.receipt`: the key that holds the status, the one status that means success, the key that holds the captured cells and the keys of each entry;
+- the archive under `results.archive`: the folder of each cell, which result files it may hold for a cell, and the name of the cell list;
+- the ways a run ends under `outcomes`, each with its receipt status and exit code;
 - the model state keys every successful cell carries and the expected value of each per mode, before any window exists (`initialModelState`) and in the result (`modelState`);
 - the failure record: its schema id, its required and optional keys and the closed lists of phases and reasons;
 - the fixture version text, which the fixture source holds and every result carries as `fixtureVersion`;
@@ -33,7 +37,21 @@ The retained artifacts are `build/forit-ui-check/receipt.json` and `build/forit-
 
 The driver reads the manifest and holds no second copy. `--plan` prints the manifest unchanged under `contract`, with its path and SHA-256. The Swift fixture is compiled from fixed sources, so it states its own lists and tables. `scripts/test_forit_company_ui_check.py` fails on any platform when the manifest, the Swift fixture and the driver disagree on a mode, key, phase, reason, schema id or expected value.
 
-A caller reads the manifest at the commit it runs and adapts to it. It keeps no list of its own. A change to anything the manifest lists raises its `version`. The tests hold one digest per version and fail when the content changes under an unchanged version. A change to the shape of the manifest changes its schema id. The schema is `CONTRACT_SHAPE` in the driver. A manifest with a key outside it is refused and the driver does not start.
+A caller reads the manifest at the commit it runs and adapts to it. It keeps no list of its own. A change to anything the manifest lists raises its `version`. The tests hold one SHA-256 of the file per version. It is the digest `--plan` prints as `contractSHA256`, so no edit of the file passes under an unchanged version, not even one of spacing. A change to the shape of the manifest changes its schema id. The schema is `CONTRACT_SHAPE` in the driver, and the tests hold one digest of it per schema id. A manifest with a key outside the schema, or a value that breaks one of its rules, is refused: the driver prints one line and ends with the `refused` exit code.
+
+## Reading a run
+
+A run ends in one of the ways `outcomes` lists. Only the exit code and status of `captured` mean success. The receipt holds the status under the key `results.receipt.statusKey` names. A run that was refused writes no receipt, so a caller checks the exit code first and trusts a receipt only from a run that was not refused. A run that timed out or was interrupted writes a receipt and no archive.
+
+On success the receipt holds one entry per cell under the key `results.receipt.cellsKey` names, in the order the cells ran, each with the keys in `results.receipt.cellKeys`. `png` is the path of the screenshot relative to the artifact folder, which is also its path inside the archive. `sha256` and `byteCount` are those of that file. `modelState` is the state the contract expects for the mode, which the cell reported.
+
+The archive holds one folder per cell, named by `results.archive.cellDirectory` with the mode, appearance and window size filled in. A folder holds those files of `results.archive.cellMembers` that exist: each member names an entry of `results`. The file `results.archive.cellList` names holds the same cell entries as the receipt. After a failure the archive holds what the cells wrote up to that point.
+
+## Compiling the fixture directly
+
+A caller that does not use the route compiles `fixture.sources` as one executable target named `fixture.product` that depends on the product `fixture.package.commonProduct` of Common at `commonRevision`, with the tools version, platform floor and language mode `fixture.package` gives. The driver writes exactly that package. The executable runs from an application bundle with the identifier `fixture.bundleIdentifier` and the `fixture.infoPlist` settings.
+
+The process takes `fixture.arguments` and three environment values. The output value is the canonical absolute path of an existing directory. The capture value is that path followed by `fixture.captureDirectory`, and that directory exists before the process starts. Neither may be a link or lie behind one. The fixture refuses anything else with the reasons `output_directory` and `capture_directory`.
 
 ## Failure record
 
@@ -41,4 +59,4 @@ Each fixture process compares its model with the table in the contract before it
 
 A fixture process that fails writes `fixture-failure.json`. The record names the first unmet state with one phase and one reason. Both come from the lists in the contract and the record holds no free text. When a model comparison has run, the record also holds the expected and the observed counts, always both. Interface detail for a reviewer goes to a separate `fixture-failure-detail.json`, which holds synthetic text only.
 
-The driver copies the reason into `receipt.json` as `failureCell`, `failureReason` and `failurePhase`. It accepts only values the contract lists. A record in any other form becomes `invalid_failure_record`. A process that ends after its result is written and leaves no record becomes `capture_failed`, or the reason the contract gives for the case its status line names. These driver reasons are listed in the contract under `driverReasons`.
+The driver copies the reason into `receipt.json` as `failureCell`, `failureReason` and `failurePhase`. It accepts only values the contract lists. A record in any other form becomes `invalid_failure_record`, and so does one that cannot be read. A process that ends after its result is written and leaves no record becomes `capture_failed`, or the reason the contract gives for the case its status line names. A cell log that is too large or cannot be read names no case and leaves `capture_failed` standing. These driver reasons are listed in the contract under `driverReasons`.

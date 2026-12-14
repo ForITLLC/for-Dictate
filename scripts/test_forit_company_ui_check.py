@@ -8,16 +8,20 @@ key, phase, reason, schema id or expected value, and when the manifest carries
 a key its schema does not allow.
 """
 
+import contextlib
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -38,10 +42,16 @@ DRIVER = Path(check.__file__).read_text(encoding="utf-8")
 SWIFT = (ROOT / MANIFEST["fixture"]["source"]).read_text(encoding="utf-8")
 RECORD = MANIFEST["failureRecord"]
 MODES = MANIFEST["modes"]
-# One digest per contract version, over the manifest's values in their order.
-# A change to anything the manifest lists needs a new version and a new row.
+OUTCOMES = MANIFEST["outcomes"]
+# One SHA-256 per contract version, over the bytes of the manifest file: the
+# digest --plan prints. Any change to the file needs a new version and a new row.
 CONTRACT_HISTORY = {
-    1: "6628dae6f081c2d7d458554bb16e41d48d660b33bbf71343a965d7f844291623",
+    1: "bbe8cf48ec1aac003fedb48304f9178ed40545744cd21d73cc9e64d1b3777d41",
+}
+# One SHA-256 per schema id, over the outline of the driver's CONTRACT_SHAPE.
+# A change to the shape of the manifest needs a new schema id and a new row.
+SHAPE_HISTORY = {
+    "forit.dictate.company-ui-check-contract.v1": "8b391e762a38cdc8718c47ab7a7a4093d177cc7f9ecab61a67ffa08fa5e142d5",
 }
 
 
@@ -65,6 +75,44 @@ def table(name):
 
 def quoted(value):
     return json.dumps(value)
+
+
+def outline(shape):
+    """The manifest's schema as plain values, so that it can be digested."""
+    if isinstance(shape, list):
+        return [outline(shape[0])]
+    if isinstance(shape, check.Each):
+        return {"*": outline(shape.shape)}
+    if isinstance(shape, dict):
+        return {key: outline(item) for key, item in shape.items()}
+    return {str: "text", int: "count", bool: "flag", check.CODE: "code", check.MODEL: "model"}[shape]
+
+
+def function(name, source=None):
+    """Source text of one top-level function of the driver."""
+    source = DRIVER if source is None else source
+    start = source.index("\ndef " + name + "(")
+    return source[start:source.index("\n\n\n", start)]
+
+
+def variant(folder, change):
+    """The driver loaded beside a changed copy of the manifest, as a caller at
+    another commit would meet it. Everything the driver takes from the manifest
+    must follow the change.
+    """
+    value = copy.deepcopy(MANIFEST)
+    change(value)
+    root = Path(tempfile.mkdtemp(prefix="variant-", dir=folder))
+    target = root / "scripts" / Path(check.__file__).name
+    target.parent.mkdir()
+    target.write_bytes(Path(check.__file__).read_bytes())
+    (root / "forit").mkdir()
+    (root / check.CONTRACT_RELATIVE).write_text(json.dumps(value), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("dictate_company_ui_check_" + root.name.replace("-", "_"), target)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(module)
+    return module
 
 
 class ContractManifestTests(unittest.TestCase):
@@ -154,6 +202,22 @@ class ContractManifestTests(unittest.TestCase):
             (("fixture", "source"), "forit/ui-fixtures/Other.swift"),
             (("fixture", "arguments"), ["-forit-fixture", "{mode}"]),
             (("fixture", "largeWindowModes"), ["full", "unlisted"]), (("fixture", "appearances"), ["light", 1]),
+            (("fixture", "window"), "900 by 600"), (("fixture", "window"), "900x"), (("fixture", "window"), "x600"),
+            (("fixture", "window"), "0900x600"), (("fixture", "window"), "900x600x2"), (("fixture", "window"), "900X600"),
+            (("fixture", "largeWindow"), "1600x"), (("fixture", "largeWindow"), MANIFEST["fixture"]["window"]),
+            (("entryPoints", "requiredEnvironment"), list(MANIFEST["entryPoints"]["requiredEnvironment"].values())),
+            (("entryPoints", "requiredEnvironment", "gateRun"), MANIFEST["entryPoints"]["requiredEnvironment"]["commonRoot"]),
+            (("entryPoints", "requiredEnvironment", "gateRun"), "synthetic name"),
+            (("entryPoints", "requiredEnvironment", "sourceCommit"), "SYNTHETIC_OTHER_COMMIT"),
+            (("fixture", "sourceCommitEnvironment"), "SYNTHETIC_OTHER_COMMIT"),
+            (("fixture", "captureEnvironment"), MANIFEST["fixture"]["outputEnvironment"]),
+            (("fixture", "package", "swiftToolsVersion"), "6"), (("fixture", "package", "swiftToolsVersion"), 6.0),
+            (("fixture", "package", "platform"), "mac OS"), (("fixture", "package", "minimumPlatformVersion"), "15"),
+            (("fixture", "package", "minimumPlatformVersion"), 0), (("fixture", "package", "swiftLanguageMode"), 5.0),
+            (("fixture", "package", "commonProduct"), "Synthetic Common"), (("fixture", "product"), "Synthetic/Product"),
+            (("fixture", "infoPlist", "LSUIElement"), 1), (("fixture", "infoPlist", "LSUIElement"), "true"),
+            (("fixture", "captureDirectory"), "shots"), (("fixture", "captureDirectory"), "native/screen.png"),
+            (("fixture", "captureDirectoryRule"), ""),
             (("modes", "Full"), MODES["full"]), (("modes", "full", "meaning"), ["text"]),
             (model, {**ended, "state": "signed-out"}), (model, {**ended, "termCount": -1}),
             (model, {**ended, "termCount": 4097}), (model, {**ended, "termCount": "0"}),
@@ -165,6 +229,29 @@ class ContractManifestTests(unittest.TestCase):
             (("results", "capture"), ["native/screen.png"]),
             (("results", "capture"), ["native/screen.png", "other/screen.png.receipt.json", "native/screen.png.mark"]),
             (("results", "archive", "file"), "evidence.zip"), (("results", "failure", "schema"), "forit.dictate.other.v2"),
+            (("results", "receipt", "statusKey"), MANIFEST["results"]["receipt"]["cellsKey"]),
+            (("results", "receipt", "statusKey"), "failureReason"), (("results", "receipt", "cellsKey"), "failureCell"),
+            (("results", "receipt", "cellsKey"), "cell list"), (("results", "receipt", "successStatus"), OUTCOMES["failed"]["status"]),
+            (("results", "receipt", "successStatus"), "PASS"), (("results", "receipt", "cellKeys"), ["fixture", "fixture"]),
+            (("results", "receipt", "cellKeys"), ["fixture", "size points"]), (("results", "receipt", "cellKeys"), []),
+            (("results", "archive", "cellDirectory"), "cells/{mode}-{appearance}"),
+            (("results", "archive", "cellDirectory"), "cells/{mode}-{appearance}-{window}-{mode}"),
+            (("results", "archive", "cellDirectory"), "cells/{mode}-{appearance}-{window}-{other}"),
+            (("results", "archive", "cellDirectory"), "{mode}/{appearance}-{window}"),
+            (("results", "archive", "cellDirectory"), "{mode}-{appearance}-{window}"),
+            (("results", "archive", "cellDirectory"), "/cells/{mode}-{appearance}-{window}"),
+            (("results", "archive", "cellDirectory"), "../{mode}-{appearance}-{window}"),
+            (("results", "archive", "cellDirectory"), "cells/more/{mode}-{appearance}-{window}"),
+            (("results", "archive", "cellMembers"), ["cell", "receipt"]), (("results", "archive", "cellMembers"), []),
+            (("results", "archive", "cellList"), "cells/list.json"), (("results", "archive", "cellList"), "cells"),
+            (("outcomes", "captured", "exitCode"), 1), (("outcomes", "failed", "exitCode"), 0),
+            (("outcomes", "timedOut", "exitCode"), OUTCOMES["failed"]["exitCode"]),
+            (("outcomes", "interrupted", "exitCode"), OUTCOMES["refused"]["exitCode"]),
+            (("outcomes", "refused", "exitCode"), 65), (("outcomes", "failed", "exitCode"), 256),
+            (("outcomes", "failed", "exitCode"), -1), (("outcomes", "failed", "exitCode"), True),
+            (("outcomes", "failed", "exitCode"), "1"), (("outcomes", "failed", "status"), OUTCOMES["captured"]["status"]),
+            (("outcomes", "timedOut", "status"), "timed out"), (("outcomes", "captured", "status"), "PASS"),
+            (("outcomes", "refused"), {**OUTCOMES["refused"], "status": "REFUSED"}),
             (("results", "cell", "schema"), RECORD["schema"]), (("failureRecord", "optional"), ["fixture", "reason"]),
             (("failureRecord", "phases"), ["Input"]), (("failureRecord", "reasons"), RECORD["reasons"] + ["free text"]),
             (("failureRecord", "reasons"), RECORD["reasons"] + ["cell_timeout"]),
@@ -175,6 +262,10 @@ class ContractManifestTests(unittest.TestCase):
         )
         for path, replacement in cases:
             self.refused(changed(path, replacement), (path, replacement))
+        # The driver reads these keys of every failure record without asking.
+        self.assertEqual(sorted(check.FAILURE_INDEXED), sorted(RECORD["required"]))
+        for key in check.FAILURE_INDEXED:
+            self.refused(changed(("failureRecord", "required"), [item for item in RECORD["required"] if item != key]), key)
         text = MANIFEST_BYTES.decode("utf-8")
         for data in (b"", b"[]", b"{", b"\xff", MANIFEST_BYTES + b" " * check.CONTRACT_LIMIT, b"[" * 100_000,
                      text.replace('"version": 1,', '"version": 1, "version": 1,', 1).encode("utf-8"),
@@ -190,13 +281,60 @@ class ContractManifestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.load_contract(self.path)
 
+    def test_a_refused_manifest_ends_the_program_with_one_line_and_the_refused_exit_code(self):
+        def window(value):
+            value["fixture"]["window"] = "900 by 600"
+
+        def record(value):
+            value["failureRecord"]["required"].remove("phase")
+
+        def unlisted(value):
+            value["results"]["unlisted"] = True
+
+        for change in (window, record, unlisted):
+            value = copy.deepcopy(MANIFEST)
+            change(value)
+            root = Path(tempfile.mkdtemp(prefix="program-", dir=self.temporary.name)).resolve()
+            target = root / "scripts" / Path(check.__file__).name
+            target.parent.mkdir()
+            target.write_bytes(Path(check.__file__).read_bytes())
+            (root / "forit").mkdir()
+            (root / check.CONTRACT_RELATIVE).write_text(json.dumps(value), encoding="utf-8")
+            stream = io.StringIO()
+            with contextlib.redirect_stderr(stream), self.assertRaises(SystemExit) as caught:
+                runpy.run_path(str(target), run_name="__main__")
+            self.assertEqual(caught.exception.code, OUTCOMES["refused"]["exitCode"], change.__name__)
+            self.assertRegex(stream.getvalue(), r"\Aforit-company-ui: Contract manifest [^\n]+\n\Z")
+            self.assertNotIn("Traceback", stream.getvalue())
+            # Imported, the same manifest is an ordinary error for the importer.
+            with self.assertRaises(ValueError):
+                try:
+                    variant(self.temporary.name, change)
+                except SystemExit:
+                    self.fail("An importer must get the error, not an exit")
+
     def test_any_change_to_the_contract_needs_a_new_version(self):
-        digest = hashlib.sha256(json.dumps(MANIFEST, separators=(",", ":")).encode("utf-8")).hexdigest()
+        # The same bytes and the same digest --plan prints as contractSHA256, so
+        # that no edit, not even of spacing, changes the published digest unseen.
+        digest = hashlib.sha256(MANIFEST_BYTES).hexdigest()
         self.assertEqual(sorted(CONTRACT_HISTORY), list(range(1, len(CONTRACT_HISTORY) + 1)))
         self.assertEqual(MANIFEST["version"], max(CONTRACT_HISTORY))
         self.assertEqual(CONTRACT_HISTORY[MANIFEST["version"]], digest,
                          "The contract changed: raise its version and record the new digest in CONTRACT_HISTORY")
         self.assertEqual(len(set(CONTRACT_HISTORY.values())), len(CONTRACT_HISTORY))
+        self.assertEqual(check.CONTRACT_SHA256, digest)
+        self.assertEqual(check.build_plan("a" * 40, False)["contractSHA256"], CONTRACT_HISTORY[MANIFEST["version"]])
+        self.assertEqual(self.load(MANIFEST_BYTES + b"\n")[0], MANIFEST)
+        self.assertNotEqual(self.load(MANIFEST_BYTES + b"\n")[1], digest)
+
+    def test_any_change_to_the_shape_needs_a_new_schema_id(self):
+        text = json.dumps(outline(check.CONTRACT_SHAPE), sort_keys=True, separators=(",", ":"))
+        self.assertEqual(list(SHAPE_HISTORY)[-1], MANIFEST["schema"])
+        self.assertEqual(SHAPE_HISTORY[MANIFEST["schema"]], hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                         "The shape of the contract changed: give it a new schema id and record its digest in SHAPE_HISTORY")
+        self.assertEqual(len(set(SHAPE_HISTORY.values())), len(SHAPE_HISTORY))
+        for name in SHAPE_HISTORY:
+            self.assertRegex(name, r"\Aforit\.dictate\.company-ui-check-contract\.v[1-9][0-9]*\Z")
 
     def test_the_manifest_describes_only_this_repository(self):
         fixture, results = MANIFEST["fixture"], MANIFEST["results"]
@@ -214,6 +352,25 @@ class ContractManifestTests(unittest.TestCase):
         self.assertEqual(MANIFEST["entryPoints"]["plan"][2:], ["--plan"])
         self.assertIn("--plan|--execute)", wrapper)
         self.assertEqual(results["receipt"]["file"].split("/")[0], "build")
+        # The route script cannot read the manifest: its refusals are held equal here.
+        self.assertEqual(set(re.findall(r"\bexit (\d+)", wrapper)), {"0", str(OUTCOMES["refused"]["exitCode"])})
+        self.assertEqual(wrapper.count("exit 0"), 1)
+        for call in (MANIFEST["entryPoints"]["route"], MANIFEST["entryPoints"]["plan"]):
+            self.assertTrue(wrapper.startswith("#!" + call[0] + "\n"), call)
+            self.assertEqual(len(call), 3)
+        self.assertIn("--help) printf", wrapper)
+
+    def test_outcomes_name_one_success_and_distinct_exit_codes(self):
+        receipt = MANIFEST["results"]["receipt"]
+        self.assertEqual(list(OUTCOMES), ["captured", "failed", "timedOut", "interrupted", "refused"])
+        self.assertEqual(receipt["successStatus"], OUTCOMES["captured"]["status"])
+        self.assertEqual([name for name, outcome in OUTCOMES.items() if outcome["exitCode"] == 0], ["captured"])
+        self.assertNotIn("status", OUTCOMES["refused"])
+        codes = [outcome["exitCode"] for outcome in OUTCOMES.values()]
+        self.assertEqual(len(set(codes)), len(codes))
+        self.assertEqual(check.REFUSED_EXIT, OUTCOMES["refused"]["exitCode"])
+        for outcome in OUTCOMES.values():
+            self.assertNotIn("\n", outcome["meaning"])
 
     def test_modes_and_expected_states_are_coherent(self):
         keys, states = MANIFEST["modelState"]["keys"], MANIFEST["modelState"]["states"]
@@ -329,9 +486,52 @@ class FixtureSourceTests(unittest.TestCase):
             self.assertIn("environment[" + quoted(fixture[name]) + "]", SWIFT)
         self.assertEqual(SWIFT.count("Bundle.main.bundleIdentifier == " + quoted(fixture["bundleIdentifier"])), 2)
         capture = [Path(relative) for relative in MANIFEST["results"]["capture"]]
-        self.assertIn('appendingPathComponent(' + quoted(capture[0].parent.name) + ', isDirectory: true)', SWIFT)
+        self.assertEqual({str(path.parent) for path in capture}, {fixture["captureDirectory"]})
         self.assertEqual(capture[0].name, dict(zip(flags, values))["-forit-shot"])
         self.assertEqual([path.name for path in capture[1:]], [capture[0].name + ".receipt.json", capture[0].name + ".mark"])
+
+    def test_capture_directory_is_the_canonical_folder_under_the_output(self):
+        fixture = MANIFEST["fixture"]
+        run = block("    private func run() async throws {\n", "\n    }\n\n")
+        for name, constant in (("outputText", "outputEnvironment"), ("captureText", "captureEnvironment")):
+            self.assertIn("let " + name + " = ProcessInfo.processInfo.environment[" + quoted(fixture[constant]) + "],\n"
+                          + " " * 14 + name + '.hasPrefix("/")', run)
+        setup = run[run.index("let output = URL(fileURLWithPath: outputText, isDirectory: true)"):run.index("let dimensions = ")]
+        order = [setup.index(text) for text in (
+            "guard output.path == outputText,", "output.resolvingSymlinksInPath().path == outputText,",
+            "throw FixtureReason.outputDirectory",
+            "let capture = output.appendingPathComponent(" + quoted(fixture["captureDirectory"]) + ", isDirectory: true)",
+            "guard capture.path == captureText,", "capture.resolvingSymlinksInPath().path == captureText,",
+            "throw FixtureReason.captureDirectory")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(setup.count("?.isDirectory == true else {"), 2)
+        self.assertEqual(SWIFT.count("appendingPathComponent(" + quoted(fixture["captureDirectory"])), 1)
+        self.assertEqual(SWIFT.count("let capture = "), 1)
+        # That folder, and no other, receives the capture and is reported back.
+        self.assertIn("outputDirectory: capture,", run)
+        self.assertIn('"nativeCaptureDirectory": capture.path,', run)
+
+    def test_capture_phase_is_set_before_the_harness_runs(self):
+        phases = raw_cases(block("private enum FixturePhase: String {\n"))
+        self.assertEqual([case for case, value in phases if value == MANIFEST["captureStatus"]["phase"]], ["capture"])
+        run = block("    private func run() async throws {\n", "\n    }\n\n")
+        harness = "ForITStandaloneMacHarness.runIfRequested("
+        self.assertEqual(run.count("phase = .capture\n"), 1)
+        self.assertEqual(SWIFT.count(harness), 1)
+        start = run.index("phase = .capture\n")
+        order = [start, run.index("reason: .finalSurfaceTimeout"),
+                 run.index('appendingPathComponent(' + quoted(MANIFEST["results"]["cell"]["file"]) + ')'),
+                 run.index(harness), run.index("throw FixtureReason.harness(error)"),
+                 run.index("throw FixtureReason.harnessUnhandled")]
+        self.assertEqual(order, sorted(order))
+        # No later phase replaces it, so a harness failure is recorded in this phase.
+        self.assertNotIn("phase = ", run[start + 1:].split("\n", 1)[1])
+        writer = block("    private func writeFailure(_ error: Error) {\n", "\n    }\n")
+        self.assertIn('"phase": phase.rawValue', writer)
+
+    def test_fixture_imports_the_common_product_the_contract_names(self):
+        self.assertIn("\nimport " + MANIFEST["fixture"]["package"]["commonProduct"] + "\n", "\n" + SWIFT)
+        self.assertEqual(SWIFT.count(MANIFEST["fixture"]["package"]["commonProduct"] + "\n"), 1)
 
     def test_model_is_compared_before_any_window_exists(self):
         run = block("    private func run() async throws {\n", "\n    }\n\n")
@@ -361,7 +561,18 @@ class FixtureSourceTests(unittest.TestCase):
 class DriverTests(unittest.TestCase):
     """The driver reads the manifest and holds no second copy of what it lists."""
 
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="dictate-company-ui-driver-")
+        self.addCleanup(self.temporary.cleanup)
+        self.folder = Path(self.temporary.name).resolve()
+
     def test_driver_values_are_the_manifest_values(self):
+        self.assertEqual(check.ENVIRONMENT, MANIFEST["entryPoints"]["requiredEnvironment"])
+        self.assertEqual(check.PACKAGE, MANIFEST["fixture"]["package"])
+        self.assertEqual(check.CAPTURE_DIRECTORY, MANIFEST["fixture"]["captureDirectory"])
+        self.assertEqual(check.RECEIPT, MANIFEST["results"]["receipt"])
+        self.assertEqual(check.ARCHIVE, MANIFEST["results"]["archive"])
+        self.assertEqual(check.OUTCOMES, OUTCOMES)
         self.assertEqual(list(check.FIXTURES), list(MODES))
         self.assertEqual(list(check.SOURCES), MANIFEST["fixture"]["sources"])
         self.assertEqual(check.COMMON_REVISION, MANIFEST["commonRevision"])
@@ -381,8 +592,13 @@ class DriverTests(unittest.TestCase):
             self.assertTrue(check.valid_model(check.expected_model(name)))
 
     def test_driver_source_holds_no_second_copy(self):
-        fixture, results = MANIFEST["fixture"], MANIFEST["results"]
-        listed = [*RECORD["reasons"], *MODES, *MANIFEST["modelState"]["states"], *MANIFEST["modelState"]["keys"],
+        fixture, results, package = MANIFEST["fixture"], MANIFEST["results"], MANIFEST["fixture"]["package"]
+        statuses = [outcome["status"] for outcome in OUTCOMES.values() if "status" in outcome]
+        listed = [*MANIFEST["entryPoints"]["requiredEnvironment"].values(), *statuses, package["swiftToolsVersion"],
+                  package["platform"], package["commonProduct"], fixture["captureDirectory"],
+                  results["receipt"]["cellsKey"], results["receipt"]["successStatus"],
+                  results["archive"]["cellDirectory"], results["archive"]["cellList"],
+                  *RECORD["reasons"], *MODES, *MANIFEST["modelState"]["states"], *MANIFEST["modelState"]["keys"],
                   *MANIFEST["captureStatus"]["cases"], *fixture["sources"], *fixture["appearances"],
                   *(item for item in fixture["arguments"] if not item.startswith("{")), *results["capture"],
                   *(results[name]["file"] for name in ("cell", "failure", "failureDetail", "receipt", "archive")),
@@ -390,16 +606,211 @@ class DriverTests(unittest.TestCase):
                   fixture["version"], fixture["product"], fixture["bundleIdentifier"], fixture["window"],
                   fixture["largeWindow"], fixture["outputEnvironment"], fixture["captureEnvironment"],
                   MANIFEST["captureStatus"]["prefix"], MANIFEST["entryPoints"]["route"][1]]
-        self.assertGreater(len(listed), 100)
+        self.assertGreater(len(listed), 115)
         for value in listed:
-            if value in ("state", "FAIL"):  # the driver's own receipt status and the plain word, not copies
-                continue
             self.assertNotIn(quoted(value), DRIVER, value)
             self.assertNotIn("'" + value + "'", DRIVER, value)
         self.assertEqual(DRIVER.count(MANIFEST["schema"]), 1)
         self.assertEqual(check.CONTRACT_SCHEMA, MANIFEST["schema"])
-        for name in MANIFEST["entryPoints"]["requiredEnvironment"]:
-            self.assertIn(quoted(name), DRIVER)
+        # Values that sit inside longer text, or under a key that is also a plain word.
+        for text in ("swift-tools-version: " + package["swiftToolsVersion"], "." + package["platform"] + "(",
+                     ".v%d)" % package["minimumPlatformVersion"], ".v%d]" % package["swiftLanguageMode"],
+                     "Sources/" + package["commonProduct"], '"LSUIElement": True', '"LSUIElement": False',
+                     "/ " + quoted(Path(results["archive"]["cellDirectory"]).parts[0]),
+                     results["receipt"]["statusKey"] + "=", quoted(results["receipt"]["statusKey"]) + ': "',
+                     "[" + quoted(results["receipt"]["statusKey"]) + "] = ",
+                     "[" + quoted(results["receipt"]["cellsKey"]) + "]"):
+            self.assertNotIn(text, DRIVER, text)
+
+    def test_preflight_reads_exactly_the_environment_the_contract_requires(self):
+        required = MANIFEST["entryPoints"]["requiredEnvironment"]
+        # Both directions: every required name is read, and nothing else is.
+        self.assertEqual(re.findall(r'inherited\("(\w+)"\)', function("preflight")), list(required))
+        self.assertEqual(DRIVER.count("inherited("), len(required) + 1)
+        self.assertEqual(sorted(re.findall(r"os\.environ\b\.?\w*\(([^)]*)\)", DRIVER)),
+                         sorted(['"GITHUB_ACTIONS", "false"', 'name, ""', ""]))
+        self.assertEqual(DRIVER.count("os.environ"), 3)
+        for text in ("FORIT_", "getenv", "environb", "putenv"):
+            self.assertNotIn(text, DRIVER)
+        self.assertIn("    name = ENVIRONMENT[role]\n    return name, os.environ.get(name, \"\")", function("inherited"))
+        self.assertEqual(MANIFEST["fixture"]["sourceCommitEnvironment"], required["sourceCommit"])
+
+    def test_preflight_takes_each_name_from_the_contract(self):
+        def renamed(value):
+            value["entryPoints"]["requiredEnvironment"] = {
+                "sourceCommit": "SYNTHETIC_COMMIT", "gateRun": "SYNTHETIC_GATE", "commonRoot": "SYNTHETIC_COMMON"}
+            value["fixture"]["sourceCommitEnvironment"] = "SYNTHETIC_COMMIT"
+
+        gate, common, commit = self.folder / "gate", self.folder / "common", "b" * 40
+        gate.mkdir()
+        # The gate run directory must hold the one file the driver looks for.
+        (gate / re.search(r'\(gate / "(\w+)"\)\.is_file\(\)', DRIVER)[1]).write_text("synthetic\n", encoding="utf-8")
+        common.mkdir()
+        origin = re.search(r'origin not in \("([^"]+)"', DRIVER)[1]
+        other = variant(self.folder, renamed)
+        supplied = {}
+        for module in (check, other):
+            names = module.CONTRACT["entryPoints"]["requiredEnvironment"]
+            values = {names["sourceCommit"]: commit, names["gateRun"]: str(gate), names["commonRoot"]: str(common)}
+            supplied[module] = values
+
+            def git(root, *arguments, revision=module.COMMON_REVISION):
+                return {"status": "", "rev-parse": revision}.get(arguments[0], origin)
+
+            with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(module, "git", git):
+                with mock.patch.dict(os.environ, values, clear=True):
+                    self.assertEqual(module.preflight(self.folder, commit), common)
+                for name in values:
+                    partial = {key: value for key, value in values.items() if key != name}
+                    with mock.patch.dict(os.environ, partial, clear=True):
+                        with self.assertRaisesRegex(RuntimeError, r"\b" + name + r"\b"):
+                            module.preflight(self.folder, commit)
+                # The names of one contract mean nothing under another.
+                foreign = supplied[check] if module is other else {key: "synthetic" for key in ("SYNTHETIC_COMMIT",)}
+                with mock.patch.dict(os.environ, foreign, clear=True), self.assertRaises(RuntimeError):
+                    module.preflight(self.folder, commit)
+        self.assertEqual(sorted(supplied[check]), sorted(MANIFEST["entryPoints"]["requiredEnvironment"].values()))
+        self.assertFalse(set(supplied[check]) & set(supplied[other]))
+
+    def test_every_status_and_exit_code_comes_from_the_contract(self):
+        key = MANIFEST["results"]["receipt"]["statusKey"]
+        for name, outcome in OUTCOMES.items():
+            if name == "refused":
+                continue
+            receipt = {"synthetic": 1}
+            self.assertEqual(check.settle(receipt, name, phase="synthetic"), outcome["exitCode"])
+            self.assertEqual(receipt, {"synthetic": 1, "phase": "synthetic", key: outcome["status"]})
+        for name in ("refused", "unlisted"):
+            with self.assertRaises(KeyError):
+                check.settle({}, name)
+
+        def changed(value):
+            value["results"]["receipt"].update(statusKey="outcome", successStatus="SYNTHETIC_DONE")
+            value["outcomes"]["captured"]["status"] = "SYNTHETIC_DONE"
+            value["outcomes"]["timedOut"].update(status="SYNTHETIC_LATE", exitCode=75)
+
+        other = variant(self.folder, changed)
+        receipt = {}
+        self.assertEqual(other.settle(receipt, "timedOut"), 75)
+        self.assertEqual(receipt, {"outcome": "SYNTHETIC_LATE"})
+        self.assertEqual(other.settle(receipt, "captured"), 0)
+        self.assertEqual(receipt, {"outcome": "SYNTHETIC_DONE"})
+        # The driver ends in no other way: each exit code is a listed outcome's.
+        self.assertEqual(set(re.findall(r'settle\(receipt, "(\w+)"', DRIVER)), set(OUTCOMES) - {"refused"})
+        assigned = re.findall(r"\bexit_code = ([^\n]+)", DRIVER)
+        self.assertEqual(len(assigned), 6)
+        for value in assigned:
+            self.assertRegex(value, r'\A(settle\(receipt, "\w+", |OUTCOMES\["failed"\]\["exitCode"\]\Z)')
+        self.assertEqual(re.findall(r"\bsys\.exit\(([^\n]+)\)\n", DRIVER), ["REFUSED_EXIT", "main()", "REFUSED_EXIT"])
+        self.assertEqual(re.findall(r"\breturn exit_code\b|\breturn \d+\b", function("main") + "\n"), ["return 0", "return exit_code"])
+        self.assertEqual(DRIVER.count("REFUSED_EXIT = %d\n" % OUTCOMES["refused"]["exitCode"]), 1)
+        for name in ("timedOut", "interrupted"):
+            self.assertNotRegex(DRIVER, r"\b%d\b" % OUTCOMES[name]["exitCode"])
+        self.assertIn('RECEIPT["statusKey"]: "RUNNING"', DRIVER)
+        self.assertNotIn("RUNNING", [outcome.get("status") for outcome in OUTCOMES.values()])
+
+    def test_cell_paths_and_receipt_entries_follow_the_contract(self):
+        receipt, archive = MANIFEST["results"]["receipt"], MANIFEST["results"]["archive"]
+        self.assertEqual(check.cell_path("full", "light", "900x600"), Path("cells/full-light-900x600"))
+        cells = check.cells()
+        paths = [check.cell_path(*cell) for cell in cells]
+        self.assertEqual(len(set(paths)), len(paths))
+        for (mode, look, size), path in zip(cells, paths):
+            self.assertEqual(str(path), archive["cellDirectory"].replace("{mode}", mode)
+                             .replace("{appearance}", look).replace("{window}", size))
+        results = MANIFEST["results"]
+        self.assertEqual(archive["cellMembers"], ["cell", "failure", "failureDetail", "capture"])
+        self.assertEqual(check.archive_members(), (results["cell"]["file"], results["failure"]["file"],
+                                                   results["failureDetail"]["file"], *results["capture"]))
+        # The entry the driver builds for a captured cell has exactly the listed keys.
+        keys = receipt["cellKeys"]
+        entry = DRIVER[DRIVER.index("cell_entry({"):]
+        self.assertEqual(re.findall(r'"(\w+)": ', entry[:entry.index("}))")]), keys)
+        self.assertEqual(DRIVER.count("cell_entry("), 2)
+        values = {key: index for index, key in enumerate(reversed(keys))}
+        self.assertEqual(list(check.cell_entry(values)), keys)
+        self.assertEqual(check.cell_entry(values), values)
+        for wrong in ({**values, "unlisted": 1}, {key: values[key] for key in keys[1:]}, {}):
+            with self.assertRaises(RuntimeError):
+                check.cell_entry(wrong)
+        main = function("main")
+        for text in ('receipt[RECEIPT["cellsKey"]].append(cell_entry({', 'RECEIPT["cellsKey"]: []}',
+                     "cell = output / cell_path(fixture, appearance, size)", "native_directory = cell / CAPTURE_DIRECTORY",
+                     "env[FIXTURE[\"captureEnvironment\"]] = str(native_directory)"):
+            self.assertEqual(main.count(text), 1, text)
+
+    def test_archive_takes_the_capture_folder_and_layout_from_the_contract(self):
+        def moved(value):
+            value["fixture"]["captureDirectory"] = "shots"
+            value["results"]["capture"] = [item.replace("native/", "shots/") for item in value["results"]["capture"]]
+            value["results"]["archive"].update(cellDirectory="runs/{window}-{mode}-{appearance}", cellList="list.json")
+            value["results"]["receipt"]["cellsKey"] = "captured"
+
+        other = variant(self.folder, moved)
+        self.assertEqual(str(other.cell_path("full", "light", "900x600")), "runs/900x600-full-light")
+        for module, folder in ((check, MANIFEST["fixture"]["captureDirectory"]), (other, "shots")):
+            self.assertEqual(module.CAPTURE_DIRECTORY, folder)
+            relative = module.cell_path("full", "light", "900x600")
+            png = module.RESULTS["capture"][0]
+            self.assertEqual(Path(png).parent, Path(folder))
+            output = Path(tempfile.mkdtemp(dir=self.folder))
+            (output / relative / folder).mkdir(parents=True)
+            (output / relative / png).write_bytes(b"synthetic")
+            module.archive_evidence(output, {module.RECEIPT["cellsKey"]: [{"synthetic": True}]})
+            with zipfile.ZipFile(output / "evidence.zip") as zipped:
+                self.assertEqual(sorted(zipped.namelist()), sorted([str(relative / png), module.ARCHIVE["cellList"]]))
+                self.assertEqual(json.loads(zipped.read(module.ARCHIVE["cellList"])), [{"synthetic": True}])
+            # A linked capture folder is refused under whichever name the contract
+            # gives it. A folder name written into the driver would miss this one.
+            linked = Path(tempfile.mkdtemp(dir=self.folder))
+            (linked / relative).mkdir(parents=True)
+            (linked / "elsewhere").mkdir()
+            (linked / "elsewhere" / Path(png).name).write_bytes(b"synthetic")
+            os.symlink(linked / "elsewhere", linked / relative / folder)
+            with self.assertRaisesRegex(RuntimeError, "Unexpected cell or native capture path"):
+                module.archive_evidence(linked, {module.RECEIPT["cellsKey"]: []})
+        archive = function("archive_evidence")
+        self.assertIn("(cell / CAPTURE_DIRECTORY).is_symlink()", archive)
+        self.assertIn('(output / Path(ARCHIVE["cellDirectory"]).parent).glob("*")', archive)
+        self.assertNotRegex(archive, r'cell / "')
+        self.assertNotIn(quoted(MANIFEST["fixture"]["captureDirectory"]), DRIVER)
+
+    def test_package_and_bundle_are_built_from_the_contract(self):
+        common = Path("/synthetic/Common-Checkout")
+        self.assertEqual(check.package_text("DictateCompanyUIFixture", common), '''// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)],
+    dependencies: [.package(path: "/synthetic/Common-Checkout")],
+    targets: [.executableTarget(name: "DictateCompanyUIFixture", dependencies: [
+        .product(name: "ForITCommon", package: "common-checkout")])], swiftLanguageModes: [.v5])
+''')
+        self.assertEqual(check.bundle_facts("DictateCompanyUIFixture"), {
+            "CFBundleIdentifier": "io.forit.dictate.ui-fixture", "CFBundleName": "ForIT Dictate",
+            "CFBundleDisplayName": "ForIT Dictate", "CFBundleExecutable": "DictateCompanyUIFixture",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "0",
+            "CFBundleDevelopmentRegion": "en", "LSUIElement": True})
+        self.assertEqual(MANIFEST["fixture"]["product"], "DictateCompanyUIFixture")
+
+        def changed(value):
+            value["fixture"]["package"] = {"swiftToolsVersion": "6.1", "platform": "macOS", "minimumPlatformVersion": 14,
+                                           "swiftLanguageMode": 6, "commonProduct": "SyntheticCommon"}
+            value["fixture"]["infoPlist"]["LSUIElement"] = False
+            value["fixture"]["bundleIdentifier"] = "invalid.synthetic.fixture"
+
+        other = variant(self.folder, changed)
+        text = other.package_text("SyntheticProduct", common)
+        self.assertTrue(text.startswith("// swift-tools-version: 6.1\n"))
+        for part in ('Package(name: "SyntheticProduct", platforms: [.macOS(.v14)],',
+                     '.product(name: "SyntheticCommon", package: "common-checkout")', "swiftLanguageModes: [.v6])\n"):
+            self.assertEqual(text.count(part), 1, part)
+        facts = other.bundle_facts("SyntheticProduct")
+        self.assertIs(facts["LSUIElement"], False)
+        self.assertEqual(facts["CFBundleIdentifier"], "invalid.synthetic.fixture")
+        main = function("main")
+        for part in ('(package / "Package.swift").write_text(package_text(product, common), encoding="utf-8")',
+                     'plistlib.dumps(bundle_facts(product))', 'library = "Sources/" + PACKAGE["commonProduct"]',
+                     '*sorted((common / library).rglob("*"))', 'git(common, "ls-files", "Package.swift", library)'):
+            self.assertEqual(main.count(part), 1, part)
 
     def test_driver_gives_exactly_the_listed_reasons_and_receipt_keys(self):
         used = set(re.findall(r'failureReason="(\w+)"', DRIVER)) | set(re.findall(r'"failureReason": "(\w+)"', DRIVER))
@@ -436,7 +847,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(plan["commit"], "a" * 40)
         self.assertIs(plan["nativeExecution"], False)
         self.assertEqual(plan["command"], MANIFEST["entryPoints"]["route"])
-        self.assertEqual(plan["requiredEnvironment"], MANIFEST["entryPoints"]["requiredEnvironment"])
+        self.assertEqual(plan["requiredEnvironment"], list(MANIFEST["entryPoints"]["requiredEnvironment"].values()))
         self.assertEqual(plan["commonRevision"], MANIFEST["commonRevision"])
         self.assertEqual(plan["common_commit"], MANIFEST["commonRevision"])
         self.assertEqual(plan["fixtures"], list(MODES))
@@ -541,9 +952,55 @@ class FailureReportTests(unittest.TestCase):
         for token, reason in MANIFEST["captureStatus"]["cases"].items():
             self.log.write_bytes(b"synthetic line\n" + check.HARNESS_LINE + token.encode() + b"\n")
             self.assertEqual(self.report(), {"failureReason": reason, "failurePhase": "capture"})
+
+    def test_a_log_that_cannot_be_read_leaves_the_capture_failure_standing(self):
+        capture = {"failureReason": "capture_failed", "failurePhase": MANIFEST["captureStatus"]["phase"]}
+        named = check.HARNESS_LINE + b"invalidWindow\n"
+        self.write({"schema": MANIFEST["results"]["cell"]["schema"]}, "fixture-result.json")
+        # At its bound the log is read and names the case; one byte more and it is not read.
+        self.log.write_bytes(named + b"x" * (check.LOG_LIMIT - len(named)))
+        self.assertEqual(self.report(), {**capture, "failureReason": MANIFEST["captureStatus"]["cases"]["invalidWindow"]})
+        self.log.write_bytes(named + b"x" * (check.LOG_LIMIT - len(named) + 1))
+        self.assertEqual(self.report(), capture)
         os.unlink(self.log)
         os.symlink(self.cell / "fixture-result.json", self.log)
-        self.assertEqual(self.report(), {"failureReason": "failure_record_unavailable"})
+        self.assertEqual(self.report(), capture)
+        os.unlink(self.log)
+        self.log.mkdir()
+        self.assertEqual(self.report(), capture)
+        self.log.rmdir()
+        self.log.write_bytes(named)
+        with mock.patch.object(check.os, "read", side_effect=[b"{}", b"", OSError(5, "synthetic")]):
+            self.assertEqual(self.report(), capture)
+
+    def test_a_result_that_cannot_be_read_names_no_state(self):
+        unavailable = {"failureReason": "failure_record_unavailable"}
+        self.log.write_bytes(check.HARNESS_LINE + b"invalidWindow\n")
+        self.write({"schema": MANIFEST["results"]["cell"]["schema"]}, "elsewhere.json")
+        os.symlink(self.cell / "elsewhere.json", self.cell / "fixture-result.json")
+        self.assertEqual(self.report(), unavailable)
+        os.unlink(self.cell / "fixture-result.json")
+        self.write(b" " * (check.RESULT_LIMIT + 1), "fixture-result.json")
+        self.assertEqual(self.report(), unavailable)
+        self.write(b" " * check.RESULT_LIMIT, "fixture-result.json")
+        self.assertEqual(self.report()["failureReason"], MANIFEST["captureStatus"]["cases"]["invalidWindow"])
+
+    def test_a_failed_read_is_the_same_clean_result_as_a_failed_open(self):
+        path = self.cell / "bounded"
+        path.write_bytes(b"abcd")
+        for name in ("open", "fstat", "read"):
+            with mock.patch.object(check.os, name, side_effect=OSError(5, "synthetic")):
+                with self.assertRaises(ValueError) as caught:
+                    check.read_bounded(path, 4)
+            self.assertEqual(str(caught.exception), "unreadable", name)
+            self.assertNotIsInstance(caught.exception, OSError)
+        self.assertEqual(check.read_bounded(path, 4), b"abcd")
+        self.write(self.record)
+        for name in ("open", "fstat", "read"):
+            with mock.patch.object(check.os, name, side_effect=OSError(5, "synthetic")):
+                self.assertEqual(check.failure_report(self.cell, "full", self.log), {"failureReason": "invalid_failure_record"}, name)
+        # The descriptor is closed after a failed read: the record can be replaced and read again.
+        self.assertEqual(self.report()["failureReason"], self.record["reason"])
 
     def test_reported_values_come_only_from_the_closed_lists(self):
         allowed = set(RECORD["reasons"]) | set(MANIFEST["driverReasons"])

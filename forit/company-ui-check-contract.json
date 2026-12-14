@@ -6,7 +6,11 @@
     "route": ["/bin/bash", "scripts/forit-mini-ui-check.sh", "--execute"],
     "plan": ["/bin/bash", "scripts/forit-mini-ui-check.sh", "--plan"],
     "driver": "scripts/check-company-dictionary-ui.py",
-    "requiredEnvironment": ["FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", "FORIT_COMMON_ROOT"]
+    "requiredEnvironment": {
+      "sourceCommit": "FORIT_SOURCE_COMMIT",
+      "gateRun": "FORIT_GATE_RUN",
+      "commonRoot": "FORIT_COMMON_ROOT"
+    }
   },
   "fixture": {
     "version": "synthetic-support-feed-2",
@@ -27,10 +31,20 @@
       "forit/ui-fixtures/CompanyDictionaryUIFixture.swift"
     ],
     "product": "DictateCompanyUIFixture",
+    "package": {
+      "swiftToolsVersion": "6.0",
+      "platform": "macOS",
+      "minimumPlatformVersion": 15,
+      "swiftLanguageMode": 5,
+      "commonProduct": "ForITCommon"
+    },
     "bundleIdentifier": "io.forit.dictate.ui-fixture",
+    "infoPlist": {"LSUIElement": true},
     "arguments": ["-forit-fixture", "{mode}", "-forit-shot", "screen.png", "-forit-appearance", "{appearance}", "-forit-window", "{window}", "-forit-settle", "3"],
     "outputEnvironment": "FORIT_COMPANY_UI_OUTPUT",
     "captureEnvironment": "FORIT_COMPANY_UI_CAPTURE",
+    "captureDirectory": "native",
+    "captureDirectoryRule": "The output value is the canonical absolute path of an existing directory. The capture value is that path, a slash and captureDirectory, and that directory exists. Neither is a link or lies behind one.",
     "sourceCommitEnvironment": "FORIT_SOURCE_COMMIT",
     "appearances": ["light", "dark"],
     "window": "900x600",
@@ -121,9 +135,25 @@
     "capture": ["native/screen.png", "native/screen.png.receipt.json", "native/screen.png.mark"],
     "receipt": {
       "file": "build/forit-ui-check/receipt.json",
+      "statusKey": "status",
+      "successStatus": "CAPTURED_SCOPED",
+      "cellsKey": "cells",
+      "cellKeys": ["fixture", "appearance", "sizePoints", "png", "sha256", "byteCount", "pixelWidth", "pixelHeight", "nativeReceiptSHA256", "fixtureResultSHA256", "modelState", "interactions"],
       "failureKeys": ["failureCell", "failureReason", "failurePhase", "failureInteractionCount", "failureExpectedModelState", "failureModelState"]
     },
-    "archive": {"file": "build/forit-ui-check/evidence.zip"}
+    "archive": {
+      "file": "build/forit-ui-check/evidence.zip",
+      "cellDirectory": "cells/{mode}-{appearance}-{window}",
+      "cellMembers": ["cell", "failure", "failureDetail", "capture"],
+      "cellList": "screenshots-manifest.json"
+    }
+  },
+  "outcomes": {
+    "captured": {"status": "CAPTURED_SCOPED", "exitCode": 0, "meaning": "Every cell ran, was captured and reported its expected model state. This is the only success."},
+    "failed": {"status": "FAIL", "exitCode": 1, "meaning": "A stage or a cell failed. When a cell failed, the failure keys of the receipt name the cell and the reason."},
+    "timedOut": {"status": "TIMEOUT", "exitCode": 124, "meaning": "A stage or a cell passed its time limit. No archive is written."},
+    "interrupted": {"status": "INTERRUPTED", "exitCode": 130, "meaning": "The run was interrupted. No archive is written."},
+    "refused": {"exitCode": 64, "meaning": "The route or the driver refused to start, or the receipt could not be written. No receipt or archive of this run is to be trusted."}
   },
   "failureRecord": {
     "schema": "forit.dictate.company-ui-fixture-failure.v2",

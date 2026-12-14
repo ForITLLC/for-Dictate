@@ -25,6 +25,11 @@ MAX_SCREENSHOTS = 32 * 1024 * 1024
 CONTRACT_RELATIVE = "forit/company-ui-check-contract.json"
 CONTRACT_SCHEMA = "forit.dictate.company-ui-check-contract.v1"
 CONTRACT_LIMIT = 64 * 1024
+# Known before the manifest can be read; load_contract holds both equal to it.
+REFUSED_EXIT = 64
+FAILURE_INDEXED = ("schema", "status", "phase", "reason", "interactionCount")
+RESULT_LIMIT = 4 * 1024 * 1024
+LOG_LIMIT = 1024 * 1024
 
 
 def git(root, *arguments):
@@ -41,7 +46,7 @@ def write_json(path, value):
 
 def read_bounded(path, limit):
     """Bytes of an ordinary file no larger than limit; None when it is absent.
-    A link, another file type or a larger file raises ValueError.
+    A link, another file type, a larger file or a failed read raises ValueError.
     """
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -61,6 +66,8 @@ def read_bounded(path, limit):
                 break
             chunks.append(chunk)
             remaining -= len(chunk)
+    except OSError as error:
+        raise ValueError("unreadable") from error
     finally:
         os.close(descriptor)
     data = b"".join(chunks)
@@ -91,11 +98,18 @@ class Each:
 
 # The schema of the contract manifest: every key it may carry, and no other.
 MODEL = object()
+CODE = object()
+OUTCOME = {"status": str, "exitCode": CODE, "meaning": str}
 CONTRACT_SHAPE = {
     "schema": str, "version": int, "commonRevision": str,
-    "entryPoints": {"route": [str], "plan": [str], "driver": str, "requiredEnvironment": [str]},
-    "fixture": {"version": str, "source": str, "sources": [str], "product": str, "bundleIdentifier": str,
+    "entryPoints": {"route": [str], "plan": [str], "driver": str,
+                    "requiredEnvironment": {"sourceCommit": str, "gateRun": str, "commonRoot": str}},
+    "fixture": {"version": str, "source": str, "sources": [str], "product": str,
+                "package": {"swiftToolsVersion": str, "platform": str, "minimumPlatformVersion": int,
+                            "swiftLanguageMode": int, "commonProduct": str},
+                "bundleIdentifier": str, "infoPlist": {"LSUIElement": bool},
                 "arguments": [str], "outputEnvironment": str, "captureEnvironment": str,
+                "captureDirectory": str, "captureDirectoryRule": str,
                 "sourceCommitEnvironment": str, "appearances": [str], "window": str, "largeWindow": str,
                 "largeWindowModes": [str]},
     "modes": Each({"meaning": str, "initialModelState": MODEL, "modelState": MODEL}),
@@ -103,7 +117,12 @@ CONTRACT_SHAPE = {
     "modelState": {"keys": [str], "states": [str], "maximumCount": int},
     "results": {"cell": {"file": str, "schema": str, "keys": [str]},
                 "failure": {"file": str, "schema": str}, "failureDetail": {"file": str},
-                "capture": [str], "receipt": {"file": str, "failureKeys": [str]}, "archive": {"file": str}},
+                "capture": [str],
+                "receipt": {"file": str, "statusKey": str, "successStatus": str, "cellsKey": str,
+                            "cellKeys": [str], "failureKeys": [str]},
+                "archive": {"file": str, "cellDirectory": str, "cellMembers": [str], "cellList": str}},
+    "outcomes": {"captured": OUTCOME, "failed": OUTCOME, "timedOut": OUTCOME, "interrupted": OUTCOME,
+                 "refused": {"exitCode": CODE, "meaning": str}},
     "failureRecord": {"schema": str, "status": str, "required": [str], "optional": [str],
                       "maximumBytes": int, "maximumInteractionCount": int, "phases": [str], "reasons": [str]},
     "driverReasons": Each(str),
@@ -116,6 +135,10 @@ def conforms(value, shape):
         return isinstance(value, str) and 0 < len(value) <= 512 and value.isprintable()
     if shape is int:
         return type(value) is int and 0 < value <= 1 << 20
+    if shape is bool:
+        return type(value) is bool
+    if shape is CODE:
+        return type(value) is int and 0 <= value <= 255
     if shape is MODEL:
         return isinstance(value, dict)
     if isinstance(shape, list):
@@ -150,10 +173,20 @@ def load_contract(path):
         raise ValueError("Contract manifest has a key or value its schema does not allow")
     fixture, model, record, results = value["fixture"], value["modelState"], value["failureRecord"], value["results"]
     modes, reasons, status = value["modes"], record["reasons"], value["captureStatus"]
+    required, package, receipt = value["entryPoints"]["requiredEnvironment"], fixture["package"], results["receipt"]
+    archive, outcomes = results["archive"], value["outcomes"]
     token = re.compile(r"[a-z]+(?:_[a-z]+)*")
+    word = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+    variable = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*")
+    size = re.compile(r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
     files = [results[name]["file"] for name in ("cell", "failure", "failureDetail", "receipt", "archive")]
-    paths = [value["entryPoints"]["driver"], fixture["source"], *fixture["sources"], *results["capture"], *files]
+    paths = [value["entryPoints"]["driver"], fixture["source"], *fixture["sources"], *results["capture"], *files,
+             archive["cellDirectory"], archive["cellList"]]
     captures = [Path(relative) for relative in results["capture"]]
+    layout = Path(archive["cellDirectory"]).parts
+    variables = [*required.values(), fixture["outputEnvironment"], fixture["captureEnvironment"]]
+    ended = [item for name, item in outcomes.items() if name != "refused"]
+    codes = [item["exitCode"] for item in outcomes.values()]
     rules = {
         "schema and version": value["schema"] == CONTRACT_SCHEMA,
         "common revision": re.fullmatch(r"[0-9a-f]{40}", value["commonRevision"]),
@@ -163,12 +196,33 @@ def load_contract(path):
         "access modes": set(value["accessModes"].values()) <= set(modes),
         "large window modes": set(fixture["largeWindowModes"]) <= set(modes),
         "placeholders": [item for item in fixture["arguments"] if item.startswith("{")] == ["{mode}", "{appearance}", "{window}"],
+        "window sizes": all(size.fullmatch(fixture[key]) for key in ("window", "largeWindow"))
+                        and fixture["window"] != fixture["largeWindow"],
+        "environment names": all(variable.fullmatch(name) for name in variables) and len(set(variables)) == len(variables)
+                             and fixture["sourceCommitEnvironment"] == required["sourceCommit"],
+        "package": re.fullmatch(r"[0-9]+\.[0-9]+", package["swiftToolsVersion"])
+                   and all(word.fullmatch(name) for name in (package["platform"], package["commonProduct"], fixture["product"])),
         "fixture source": fixture["source"] in fixture["sources"],
         "relative paths": all(not item.startswith("/") and ".." not in item.split("/") for item in paths),
         "capture files": len(captures) == 3 and len({item.parent for item in captures}) == 1 and len(captures[0].parts) == 2,
+        "capture directory": captures[0].parts[:1] == (fixture["captureDirectory"],),
         "artifact folder": Path(results["receipt"]["file"]).parent == Path(results["archive"]["file"]).parent != Path("."),
         "failure schema": record["schema"] == results["failure"]["schema"] != results["cell"]["schema"],
-        "failure keys": not set(record["required"]) & set(record["optional"]),
+        "failure keys": set(FAILURE_INDEXED) <= set(record["required"])
+                        and not set(record["required"]) & set(record["optional"]),
+        "receipt keys": receipt["statusKey"] != receipt["cellsKey"]
+                        and not {receipt["statusKey"], receipt["cellsKey"]} & set(receipt["failureKeys"])
+                        and all(word.fullmatch(name) for name in (receipt["statusKey"], receipt["cellsKey"],
+                                                                  *receipt["cellKeys"], *receipt["failureKeys"])),
+        "outcomes": receipt["successStatus"] == outcomes["captured"]["status"] and outcomes["captured"]["exitCode"] == 0
+                    and len(set(codes)) == len(codes) and len({item["status"] for item in ended}) == len(ended)
+                    and all(re.fullmatch(r"[A-Z]+(?:_[A-Z]+)*", item["status"]) for item in ended)
+                    and outcomes["refused"]["exitCode"] == REFUSED_EXIT,
+        "archive layout": len(layout) == 2 and "{" not in layout[0] and re.fullmatch(r"[a-z{}-]+", layout[1])
+                          and sorted(re.findall(r"\{[^{}]*\}", layout[1])) == ["{appearance}", "{mode}", "{window}"]
+                          and layout[1].count("{") == layout[1].count("}") == 3
+                          and set(archive["cellMembers"]) <= {"cell", "failure", "failureDetail", "capture"}
+                          and "/" not in archive["cellList"] and archive["cellList"] != layout[0],
         "closed tokens": all(token.fullmatch(item) for item in [*record["phases"], *reasons, *value["driverReasons"]]),
         "driver reasons": not set(value["driverReasons"]) & set(reasons),
         "capture status": set(status["cases"].values()) <= set(reasons) and status["phase"] in record["phases"],
@@ -179,12 +233,24 @@ def load_contract(path):
     return value, hashlib.sha256(data).hexdigest()
 
 
-CONTRACT, CONTRACT_SHA256 = load_contract(Path(__file__).resolve().parents[1] / CONTRACT_RELATIVE)
+try:
+    CONTRACT, CONTRACT_SHA256 = load_contract(Path(__file__).resolve().parents[1] / CONTRACT_RELATIVE)
+except ValueError as error:
+    if __name__ != "__main__":
+        raise
+    print(f"forit-company-ui: {error}", file=sys.stderr)
+    sys.exit(REFUSED_EXIT)
 COMMON_REVISION = CONTRACT["commonRevision"]
+ENVIRONMENT = CONTRACT["entryPoints"]["requiredEnvironment"]
 FIXTURE = CONTRACT["fixture"]
+PACKAGE = FIXTURE["package"]
+CAPTURE_DIRECTORY = FIXTURE["captureDirectory"]
 FIXTURES = tuple(CONTRACT["modes"])
 SOURCES = tuple(FIXTURE["sources"])
 RESULTS = CONTRACT["results"]
+RECEIPT = RESULTS["receipt"]
+ARCHIVE = RESULTS["archive"]
+OUTCOMES = CONTRACT["outcomes"]
 FAILURE = CONTRACT["failureRecord"]
 FAILURE_SCHEMA = FAILURE["schema"]
 FAILURE_RECORD_LIMIT = FAILURE["maximumBytes"]
@@ -207,6 +273,65 @@ def cells():
     result = [(mode, look, FIXTURE["window"]) for mode in FIXTURES for look in looks]
     result += [(mode, look, FIXTURE["largeWindow"]) for mode in FIXTURE["largeWindowModes"] for look in looks]
     return result
+
+
+def cell_path(fixture, appearance, size):
+    """One cell's directory, relative to the artifact folder and inside the archive."""
+    chosen = {"{mode}": fixture, "{appearance}": appearance, "{window}": size}
+    return Path(re.sub(r"\{[a-z]+\}", lambda found: chosen[found[0]], ARCHIVE["cellDirectory"]))
+
+
+def cell_entry(values):
+    """One entry of the receipt's cell list: exactly the keys the contract lists, in its order."""
+    keys = RECEIPT["cellKeys"]
+    if set(values) != set(keys):
+        raise RuntimeError("Receipt cell entry differs from the contract")
+    return {key: values[key] for key in keys}
+
+
+def settle(receipt, outcome, **facts):
+    """Record one listed outcome in the receipt and give its exit code."""
+    receipt.update(facts)
+    receipt[RECEIPT["statusKey"]] = OUTCOMES[outcome]["status"]
+    return OUTCOMES[outcome]["exitCode"]
+
+
+def archive_members():
+    """Relative paths the archive may hold for one cell."""
+    members = []
+    for name in ARCHIVE["cellMembers"]:
+        entry = RESULTS[name]
+        members += entry if isinstance(entry, list) else [entry["file"]]
+    return tuple(members)
+
+
+def package_text(product, common):
+    """Package.swift of the fixture: the contract's build facts around one Common checkout."""
+    tools, platform, floor = PACKAGE["swiftToolsVersion"], PACKAGE["platform"], PACKAGE["minimumPlatformVersion"]
+    library, language = json.dumps(PACKAGE["commonProduct"]), PACKAGE["swiftLanguageMode"]
+    dependency = json.dumps(str(common))
+    identity = json.dumps(common.name.lower())
+    return f'''// swift-tools-version: {tools}
+import PackageDescription
+let package = Package(name: {json.dumps(product)}, platforms: [.{platform}(.v{floor})],
+    dependencies: [.package(path: {dependency})],
+    targets: [.executableTarget(name: {json.dumps(product)}, dependencies: [
+        .product(name: {library}, package: {identity})])], swiftLanguageModes: [.v{language}])
+'''
+
+
+def bundle_facts(product):
+    """Info.plist of the fixture's application bundle."""
+    return {"CFBundleIdentifier": FIXTURE["bundleIdentifier"], "CFBundleName": "ForIT Dictate",
+            "CFBundleDisplayName": "ForIT Dictate", "CFBundleExecutable": product,
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "0",
+            "CFBundleDevelopmentRegion": "en", **FIXTURE["infoPlist"]}
+
+
+def inherited(role):
+    """Name and value of one environment variable the contract requires of the caller."""
+    name = ENVIRONMENT[role]
+    return name, os.environ.get(name, "")
 
 
 def initial_model(fixture):
@@ -237,12 +362,17 @@ def failure_report(cell, fixture, log):
         # The fixture wrote no record. With its result present, the capture
         # harness ended the process; otherwise nothing names the unmet state.
         try:
-            result = read_bounded(cell / RESULTS["cell"]["file"], 4 * 1024 * 1024)
-            lines = (read_bounded(log, 1024 * 1024) or b"").splitlines()
+            result = read_bounded(cell / RESULTS["cell"]["file"], RESULT_LIMIT)
         except ValueError:
-            return {"failureReason": "failure_record_unavailable"}
+            result = None
         if result is None:
             return {"failureReason": "failure_record_unavailable"}
+        # The log only refines the reason. One that cannot be read within its
+        # bound names no case and leaves the capture failure standing.
+        try:
+            lines = (read_bounded(log, LOG_LIMIT) or b"").splitlines()
+        except ValueError:
+            lines = []
         reason = "capture_failed"
         for line in lines:
             if line.startswith(HARNESS_LINE):
@@ -274,7 +404,7 @@ def build_plan(commit, execute):
     entry = CONTRACT["entryPoints"]
     return {"app": "for-Dictate", "platform": "macos-ui-check", "commit": commit,
             "nativeExecution": execute, "buildNumberAllocated": False, "signingRequested": False,
-            "command": list(entry["route"]), "requiredEnvironment": list(entry["requiredEnvironment"]),
+            "command": list(entry["route"]), "requiredEnvironment": list(entry["requiredEnvironment"].values()),
             "common_commit": COMMON_REVISION, "commonRevision": COMMON_REVISION,
             "fixtureCount": len(FIXTURES), "captureCellCount": len(cells()),
             "fixtures": list(FIXTURES), "artifactPaths": [RESULTS["receipt"]["file"], RESULTS["archive"]["file"]],
@@ -294,11 +424,10 @@ def archive_evidence(output, receipt):
     """
     archive = output / Path(RESULTS["archive"]["file"]).name
     total_png = 0
-    allowed = (RESULTS["cell"]["file"], RESULTS["failure"]["file"], RESULTS["failureDetail"]["file"],
-               *RESULTS["capture"])
+    allowed = archive_members()
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as zipped:
-        for cell in sorted((output / "cells").glob("*")):
-            if cell.is_symlink() or not cell.is_dir() or (cell / "native").is_symlink():
+        for cell in sorted((output / Path(ARCHIVE["cellDirectory"]).parent).glob("*")):
+            if cell.is_symlink() or not cell.is_dir() or (cell / CAPTURE_DIRECTORY).is_symlink():
                 raise RuntimeError("Unexpected cell or native capture path")
             for relative in allowed:
                 path = cell / relative
@@ -311,10 +440,10 @@ def archive_evidence(output, receipt):
                     total_png += size
                     if size > MAX_PNG or total_png > MAX_SCREENSHOTS:
                         raise RuntimeError("Encoded screenshot archive budget exceeded")
-                elif size > 4 * 1024 * 1024:
+                elif size > RESULT_LIMIT:
                     raise RuntimeError("Fixture metadata exceeds its finite budget")
                 zipped.write(path, path.relative_to(output))
-        zipped.writestr("screenshots-manifest.json", json.dumps(receipt["cells"], indent=2))
+        zipped.writestr(ARCHIVE["cellList"], json.dumps(receipt[RECEIPT["cellsKey"]], indent=2))
     if archive.stat().st_size > 40 * 1024 * 1024:
         # We exclusively created this archive above; do not retain an oversized
         # explicit artifact for the collector. Original owned cell files remain.
@@ -346,17 +475,19 @@ def run(command, root, log, *, timeout, environment=None, stdout_path=None):
 def preflight(root, commit):
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS", "false").lower() == "true":
         raise RuntimeError("Execution requires the maintained Mac, never GitHub Actions")
-    if os.environ.get("FORIT_SOURCE_COMMIT") != commit:
-        raise RuntimeError("Inherited FORIT_SOURCE_COMMIT must match the exact checkout")
-    gate = Path(os.environ.get("FORIT_GATE_RUN", ""))
+    name, value = inherited("sourceCommit")
+    if value != commit:
+        raise RuntimeError(f"Inherited {name} must match the exact checkout")
+    name, value = inherited("gateRun")
+    gate = Path(value)
     if not gate.is_absolute() or gate.is_symlink() or not (gate / "lane").is_file():
-        raise RuntimeError("Existing inherited FORIT_GATE_RUN is required")
+        raise RuntimeError(f"Existing inherited {name} is required")
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise RuntimeError("Native fixture source must be clean, including untracked files")
-    supplied = os.environ.get("FORIT_COMMON_ROOT", "")
+    name, supplied = inherited("commonRoot")
     common = Path(supplied)
     if not common.is_absolute() or common.is_symlink() or common.resolve() != common:
-        raise RuntimeError("Owner must supply the qualified canonical FORIT_COMMON_ROOT")
+        raise RuntimeError(f"Owner must supply the qualified canonical {name}")
     if git(common, "rev-parse", "HEAD") != COMMON_REVISION or git(common, "status", "--porcelain", "--untracked-files=all"):
         raise RuntimeError("Common must be a clean exact 0.34.0 checkout")
     origin = git(common, "config", "--get", "remote.origin.url").lower().removesuffix(".git")
@@ -384,10 +515,10 @@ def main():
         raise RuntimeError("Retain pre-existing or symlinked output for its owner; do not overwrite")
     os.umask(0o077)
     output.mkdir(parents=True)
-    receipt = {**plan, "status": "RUNNING", "startedUTC": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-               "timeoutCleanupDelegated": False, "acceptanceComplete": False, "cells": []}
+    receipt = {**plan, RECEIPT["statusKey"]: "RUNNING", "startedUTC": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "timeoutCleanupDelegated": False, "acceptanceComplete": False, RECEIPT["cellsKey"]: []}
     phase = "stage"
-    exit_code = 0
+    exit_code = OUTCOMES["failed"]["exitCode"]
     try:
         inputs = []
         package = output / "package"
@@ -401,24 +532,17 @@ def main():
             inputs.append({"path": relative, "sha256": digest(original), "byteCount": original.stat().st_size})
             shutil.copyfile(original, source / original.name)
         receipt["sourceFiles"] = inputs
-        common_sources = [common / "Package.swift", *sorted((common / "Sources" / "ForITCommon").rglob("*"))]
+        # Common's library target carries the name of its product.
+        library = "Sources/" + PACKAGE["commonProduct"]
+        common_sources = [common / "Package.swift", *sorted((common / library).rglob("*"))]
         if any(p.is_symlink() for p in common_sources):
             raise RuntimeError("Unexpected symlink in the qualified Common source closure")
         common_files = [p for p in common_sources if p.is_file()]
-        tracked_common = set(git(common, "ls-files", "Package.swift", "Sources/ForITCommon").splitlines())
+        tracked_common = set(git(common, "ls-files", "Package.swift", library).splitlines())
         if {str(p.relative_to(common)) for p in common_files} != tracked_common:
             raise RuntimeError("Common source closure contains omitted or untracked compiler/resource inputs")
         receipt["commonSourceFiles"] = [{"path": str(p.relative_to(common)), "sha256": digest(p)} for p in common_files]
-        dependency = json.dumps(str(common))
-        identity = json.dumps(common.name.lower())
-        manifest = f'''// swift-tools-version: 6.0
-import PackageDescription
-let package = Package(name: {json.dumps(product)}, platforms: [.macOS(.v15)],
-    dependencies: [.package(path: {dependency})],
-    targets: [.executableTarget(name: {json.dumps(product)}, dependencies: [
-        .product(name: "ForITCommon", package: {identity})])], swiftLanguageModes: [.v5])
-'''
-        (package / "Package.swift").write_text(manifest, encoding="utf-8")
+        (package / "Package.swift").write_text(package_text(product, common), encoding="utf-8")
         phase = "toolchain"
         run(["/usr/bin/xcrun", "swift", "--version"], root, output / "swift-version.log", timeout=30)
         run(["/usr/bin/xcrun", "--show-sdk-version"], root, output / "sdk.log", timeout=30)
@@ -460,20 +584,16 @@ let package = Package(name: {json.dumps(product)}, platforms: [.macOS(.v15)],
             if bundle.is_symlink() or not bundle.is_dir():
                 raise RuntimeError("Unexpected symlinked resource bundle")
             shutil.copytree(bundle, app.parent / bundle.name)
-        (app / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": FIXTURE["bundleIdentifier"], "CFBundleName": "ForIT Dictate",
-            "CFBundleDisplayName": "ForIT Dictate", "CFBundleExecutable": product,
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "0",
-            "CFBundleDevelopmentRegion": "en", "LSUIElement": True}))
+        (app / "Info.plist").write_bytes(plistlib.dumps(bundle_facts(product)))
         receipt["fixtureExecutableSHA256"] = digest(binary)
         phase = "capture"
         total_png = 0
         for fixture, appearance, size in cells():
-            name = f"{fixture}-{appearance}-{size}"
-            cell = output / "cells" / name
+            cell = output / cell_path(fixture, appearance, size)
+            name = cell.name
             cell.mkdir(parents=True)
             png, native, mark = (cell / relative for relative in RESULTS["capture"])
-            native_directory = png.parent
+            native_directory = cell / CAPTURE_DIRECTORY
             native_directory.mkdir(mode=0o700)
             env = os.environ.copy()
             env[FIXTURE["outputEnvironment"]] = str(cell)
@@ -527,11 +647,12 @@ let package = Package(name: {json.dumps(product)}, platforms: [.macOS(.v15)],
             total_png += len(raw)
             if total_png > MAX_SCREENSHOTS:
                 raise RuntimeError("Encoded screenshot archive budget exceeded")
-            receipt["cells"].append({"fixture": fixture, "appearance": appearance, "sizePoints": size,
-                                      "png": str(png.relative_to(output)), "sha256": digest(png),
-                                      "byteCount": len(raw), "pixelWidth": width, "pixelHeight": height,
-                                      "nativeReceiptSHA256": digest(native), "fixtureResultSHA256": digest(result),
-                                      "modelState": model, "interactions": evidence["interactions"]})
+            receipt[RECEIPT["cellsKey"]].append(cell_entry({
+                "fixture": fixture, "appearance": appearance, "sizePoints": size,
+                "png": str(png.relative_to(output)), "sha256": digest(png),
+                "byteCount": len(raw), "pixelWidth": width, "pixelHeight": height,
+                "nativeReceiptSHA256": digest(native), "fixtureResultSHA256": digest(result),
+                "modelState": model, "interactions": evidence["interactions"]}))
         phase = "source-check"
         if git(root, "rev-parse", "HEAD") != commit or git(root, "status", "--porcelain", "--untracked-files=all"):
             raise RuntimeError("App source changed during native check")
@@ -541,27 +662,22 @@ let package = Package(name: {json.dumps(product)}, platforms: [.macOS(.v15)],
             raise RuntimeError("Compiled source bytes changed")
         if any(digest(common / p["path"]) != p["sha256"] for p in receipt["commonSourceFiles"]):
             raise RuntimeError("Common compiler/resource bytes changed")
-        receipt.update(status="CAPTURED_SCOPED", encodedScreenshotBytes=total_png,
-                       acceptanceComplete=False, phase="complete")
         # Captures and local interactions are evidence for review, not a visual
         # verdict, source-guard PASS, real authentication or Ben acceptance.
-        exit_code = 0
+        exit_code = settle(receipt, "captured", encodedScreenshotBytes=total_png,
+                           acceptanceComplete=False, phase="complete")
     except TimeoutError as error:
-        receipt.update(status="TIMEOUT", error=str(error), phase=phase, timeoutCleanupDelegated=True)
-        exit_code = 124
+        exit_code = settle(receipt, "timedOut", error=str(error), phase=phase, timeoutCleanupDelegated=True)
     except Exception as error:
-        receipt.update(status="FAIL", error=str(error), phase=phase)
-        exit_code = 1
+        exit_code = settle(receipt, "failed", error=str(error), phase=phase)
     except KeyboardInterrupt:
-        receipt.update(status="INTERRUPTED", phase=phase, timeoutCleanupDelegated=True)
-        exit_code = 130
+        exit_code = settle(receipt, "interrupted", phase=phase, timeoutCleanupDelegated=True)
     finally:
         if not receipt["timeoutCleanupDelegated"]:
             try:
                 archive_evidence(output, receipt)
             except Exception as error:
-                receipt.update(status="FAIL", archiveError=str(error), acceptanceComplete=False)
-                exit_code = 1
+                exit_code = settle(receipt, "failed", archiveError=str(error), acceptanceComplete=False)
         receipt["endedUTC"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         write_json(root / RESULTS["receipt"]["file"], receipt)
         write_json(output / "ui-evidence.log", receipt)
@@ -573,4 +689,4 @@ if __name__ == "__main__":
         sys.exit(main())
     except Exception as error:
         print(f"forit-company-ui: {error}", file=sys.stderr)
-        sys.exit(64)
+        sys.exit(REFUSED_EXIT)
