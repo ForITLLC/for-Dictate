@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import stat
 import struct
@@ -15,82 +16,15 @@ import sys
 import time
 import zipfile
 
-COMMON_REVISION = "e914760c390c7cc7cb407741229514ae1d4eec1e"
-FIXTURES = ("full", "loading", "unavailable", "offline", "empty", "search", "observed-search", "longnames", "term-budget", "byte-budget", "updated", "withdrawn", "navigation")
-SOURCES = (
-    "VoiceInk/Features/Dictionary/Workflows/SharedVocabulary.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",
-    "VoiceInk/Features/Dictionary/Workflows/WordReplacementVariants.swift",
-    "VoiceInk/Infrastructure/Persistence/Models/WordReplacement.swift",
-    "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyCatalogLock.swift",
-    "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyService.swift",
-    "VoiceInk/Infrastructure/Persistence/Models/VocabularyWord.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanyDictionarySnapshot.swift",
-    "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryTransport.swift",
-    "VoiceInk/Features/Dictionary/Workflows/SupportCompanyDictionary.swift",
-    "VoiceInk/Features/Dictionary/Views/CompanyDictionaryView.swift",
-    "VoiceInk/Features/Dictionary/Views/DictionaryLandingView.swift",
-    "forit/ui-fixtures/CompanyDictionaryUIFixture.swift",
-)
 MAX_PNG = 16 * 1024 * 1024
 MAX_SCREENSHOTS = 32 * 1024 * 1024
-
-# Closed failure vocabulary, in the fixture's own order. A fixture process that
-# fails writes one phase and one reason from these lists to fixture-failure.json
-# and no free text. scripts/test_forit_company_ui_check.py compares these lists
-# and tables with forit/ui-fixtures/CompanyDictionaryUIFixture.swift.
-FAILURE_SCHEMA = "forit.dictate.company-ui-fixture-failure.v2"
-FAILURE_RECORD_LIMIT = 64 * 1024
-FAILURE_PHASES = ("input", "model_preflight", "window", "interface", "model_refresh", "capture")
-FAILURE_REASONS = (
-    "invalid_input", "output_directory", "capture_directory", "synthetic_data",
-    "unexpected_request", "model_state", "model_publication", "model_term_count",
-    "model_active_count", "model_included_count", "model_exclusion", "model_withdrawal",
-    "surface_not_ordinary", "initial_surface_timeout", "status_timeout", "coverage_timeout",
-    "term_timeout", "empty_list_timeout", "previous_term_timeout", "updated_term_timeout",
-    "search_unavailable", "key_window_missing", "key_event_unavailable", "search_timeout",
-    "exclusion_timeout", "section_unavailable", "press_unavailable", "section_timeout",
-    "account_interface_present", "final_surface_timeout", "result_write",
-    "harness_arguments", "harness_fixture", "harness_surface", "harness_window",
-    "harness_directory", "harness_output_exists", "harness_write", "harness_other",
-    "harness_unhandled", "other_error",
-)
-# Reasons only this driver can give, when the fixture process left no usable record.
-DRIVER_REASONS = ("capture_failed", "failure_record_unavailable", "invalid_failure_record",
-                  "model_result_mismatch", "cell_timeout")
-# The shared capture harness ends the process itself after the fixture result
-# is written. Its one status line names a payload-free case; only these names count.
-HARNESS_LINE = b"forit-shot: FAIL standalone own surface: "
-HARNESS_REASONS = {
-    "invalidArguments": "harness_arguments", "unknownFixture": "harness_fixture",
-    "wrongSurface": "harness_surface", "invalidWindow": "harness_window",
-    "invalidOutputDirectory": "harness_directory", "outputExists": "harness_output_exists",
-    "outputWriteFailed": "harness_write",
-}
-MODEL_STATES = ("loading", "unavailable", "offline", "ready")
-MODEL_FIELDS = ("state", "termCount", "activeTermCount", "includedTermCount")
-# Fixture -> (state, held terms, active terms, included terms). One row per line.
-INITIAL_MODEL = {
-    "full": ("ready", 3, 3, 3),
-    "loading": ("loading", 0, 0, 0),
-    "unavailable": ("unavailable", 0, 0, 0),
-    "offline": ("offline", 3, 3, 3),
-    "empty": ("ready", 0, 0, 0),
-    "search": ("ready", 3, 3, 3),
-    "observed-search": ("ready", 3, 3, 3),
-    "longnames": ("ready", 1, 1, 0),
-    "term-budget": ("ready", 280, 280, 256),
-    "byte-budget": ("ready", 55, 55, 41),
-    "updated": ("ready", 3, 3, 3),
-    "withdrawn": ("ready", 3, 3, 3),
-    "navigation": ("ready", 3, 3, 3),
-}
-# After the second synthetic response. Withdrawal is the state in which access
-# has ended: nothing held, nothing active, nothing included.
-REFRESHED_MODEL = {
-    "updated": ("ready", 1, 1, 1),
-    "withdrawn": ("unavailable", 0, 0, 0),
-}
+# The product-owned contract of this check. Every mode, model key, phase, reason,
+# schema id, file name and expected value is read from it; this driver holds no
+# second copy. scripts/test_forit_company_ui_check.py holds the Swift fixture
+# equal to the same file.
+CONTRACT_RELATIVE = "forit/company-ui-check-contract.json"
+CONTRACT_SCHEMA = "forit.dictate.company-ui-check-contract.v1"
+CONTRACT_LIMIT = 64 * 1024
 
 
 def git(root, *arguments):
@@ -103,27 +37,6 @@ def digest(path):
 
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
-def cells():
-    result = [(fixture, appearance, "900x600") for fixture in FIXTURES for appearance in ("light", "dark")]
-    result += [(fixture, appearance, "1600x1000") for fixture in ("full", "longnames") for appearance in ("light", "dark")]
-    return result
-
-
-def model_record(row):
-    return dict(zip(MODEL_FIELDS, row))
-
-
-def expected_model(fixture):
-    """The model state a successful cell must report for this fixture."""
-    return model_record(REFRESHED_MODEL.get(fixture, INITIAL_MODEL[fixture]))
-
-
-def valid_model(value):
-    return (isinstance(value, dict) and tuple(sorted(value)) == tuple(sorted(MODEL_FIELDS))
-            and value["state"] in MODEL_STATES
-            and all(type(value[key]) is int and 0 <= value[key] <= 4096 for key in MODEL_FIELDS[1:]))
 
 
 def read_bounded(path, limit):
@@ -169,22 +82,162 @@ def strict_json(data):
     return json.loads(data.decode("utf-8"), parse_constant=constant, object_pairs_hook=pairs)
 
 
+class Each:
+    """A mapping with free keys whose values all have one shape."""
+
+    def __init__(self, shape):
+        self.shape = shape
+
+
+# The schema of the contract manifest: every key it may carry, and no other.
+MODEL = object()
+CONTRACT_SHAPE = {
+    "schema": str, "version": int, "commonRevision": str,
+    "entryPoints": {"route": [str], "plan": [str], "driver": str, "requiredEnvironment": [str]},
+    "fixture": {"version": str, "source": str, "sources": [str], "product": str, "bundleIdentifier": str,
+                "arguments": [str], "outputEnvironment": str, "captureEnvironment": str,
+                "sourceCommitEnvironment": str, "appearances": [str], "window": str, "largeWindow": str,
+                "largeWindowModes": [str]},
+    "modes": Each({"meaning": str, "initialModelState": MODEL, "modelState": MODEL}),
+    "accessModes": {"delivered": str, "ended": str},
+    "modelState": {"keys": [str], "states": [str], "maximumCount": int},
+    "results": {"cell": {"file": str, "schema": str, "keys": [str]},
+                "failure": {"file": str, "schema": str}, "failureDetail": {"file": str},
+                "capture": [str], "receipt": {"file": str, "failureKeys": [str]}, "archive": {"file": str}},
+    "failureRecord": {"schema": str, "status": str, "required": [str], "optional": [str],
+                      "maximumBytes": int, "maximumInteractionCount": int, "phases": [str], "reasons": [str]},
+    "driverReasons": Each(str),
+    "captureStatus": {"phase": str, "prefix": str, "cases": Each(str)},
+}
+
+
+def conforms(value, shape):
+    if shape is str:
+        return isinstance(value, str) and 0 < len(value) <= 512 and value.isprintable()
+    if shape is int:
+        return type(value) is int and 0 < value <= 1 << 20
+    if shape is MODEL:
+        return isinstance(value, dict)
+    if isinstance(shape, list):
+        return (isinstance(value, list) and 0 < len(value) <= 64 and len(set(map(repr, value))) == len(value)
+                and all(conforms(item, shape[0]) for item in value))
+    if isinstance(shape, Each):
+        return (isinstance(value, dict) and 0 < len(value) <= 64
+                and all(conforms(key, str) and conforms(item, shape.shape) for key, item in value.items()))
+    return (isinstance(value, dict) and set(value) == set(shape)
+            and all(conforms(value[key], item) for key, item in shape.items()))
+
+
+def model_ok(value, keys, states, limit):
+    """The first key names the state; every other key is a bounded count."""
+    return (isinstance(value, dict) and set(value) == set(keys) and len(value) == len(keys)
+            and isinstance(value[keys[0]], str) and value[keys[0]] in states
+            and all(type(value[key]) is int and 0 <= value[key] <= limit for key in keys[1:]))
+
+
+def load_contract(path):
+    """The contract manifest and the SHA-256 of its bytes. A manifest with a key
+    or value outside its schema raises ValueError; nothing is guessed.
+    """
+    data = read_bounded(path, CONTRACT_LIMIT)
+    if data is None:
+        raise ValueError("Contract manifest is missing")
+    try:
+        value = strict_json(data)
+    except RecursionError as error:
+        raise ValueError("Contract manifest is nested too deeply") from error
+    if not conforms(value, CONTRACT_SHAPE):
+        raise ValueError("Contract manifest has a key or value its schema does not allow")
+    fixture, model, record, results = value["fixture"], value["modelState"], value["failureRecord"], value["results"]
+    modes, reasons, status = value["modes"], record["reasons"], value["captureStatus"]
+    token = re.compile(r"[a-z]+(?:_[a-z]+)*")
+    files = [results[name]["file"] for name in ("cell", "failure", "failureDetail", "receipt", "archive")]
+    paths = [value["entryPoints"]["driver"], fixture["source"], *fixture["sources"], *results["capture"], *files]
+    captures = [Path(relative) for relative in results["capture"]]
+    rules = {
+        "schema and version": value["schema"] == CONTRACT_SCHEMA,
+        "common revision": re.fullmatch(r"[0-9a-f]{40}", value["commonRevision"]),
+        "mode names": all(re.fullmatch(r"[a-z]+(?:-[a-z]+)*", name) for name in modes),
+        "model states": all(model_ok(mode[key], model["keys"], model["states"], model["maximumCount"])
+                            for mode in modes.values() for key in ("initialModelState", "modelState")),
+        "access modes": set(value["accessModes"].values()) <= set(modes),
+        "large window modes": set(fixture["largeWindowModes"]) <= set(modes),
+        "placeholders": [item for item in fixture["arguments"] if item.startswith("{")] == ["{mode}", "{appearance}", "{window}"],
+        "fixture source": fixture["source"] in fixture["sources"],
+        "relative paths": all(not item.startswith("/") and ".." not in item.split("/") for item in paths),
+        "capture files": len(captures) == 3 and len({item.parent for item in captures}) == 1 and len(captures[0].parts) == 2,
+        "artifact folder": Path(results["receipt"]["file"]).parent == Path(results["archive"]["file"]).parent != Path("."),
+        "failure schema": record["schema"] == results["failure"]["schema"] != results["cell"]["schema"],
+        "failure keys": not set(record["required"]) & set(record["optional"]),
+        "closed tokens": all(token.fullmatch(item) for item in [*record["phases"], *reasons, *value["driverReasons"]]),
+        "driver reasons": not set(value["driverReasons"]) & set(reasons),
+        "capture status": set(status["cases"].values()) <= set(reasons) and status["phase"] in record["phases"],
+    }
+    for name, met in rules.items():
+        if not met:
+            raise ValueError("Contract manifest breaks its rule: " + name)
+    return value, hashlib.sha256(data).hexdigest()
+
+
+CONTRACT, CONTRACT_SHA256 = load_contract(Path(__file__).resolve().parents[1] / CONTRACT_RELATIVE)
+COMMON_REVISION = CONTRACT["commonRevision"]
+FIXTURE = CONTRACT["fixture"]
+FIXTURES = tuple(CONTRACT["modes"])
+SOURCES = tuple(FIXTURE["sources"])
+RESULTS = CONTRACT["results"]
+FAILURE = CONTRACT["failureRecord"]
+FAILURE_SCHEMA = FAILURE["schema"]
+FAILURE_RECORD_LIMIT = FAILURE["maximumBytes"]
+FAILURE_PHASES = tuple(FAILURE["phases"])
+FAILURE_REASONS = tuple(FAILURE["reasons"])
+# Reasons only this driver gives, when the fixture process left no usable record.
+DRIVER_REASONS = tuple(CONTRACT["driverReasons"])
+# The shared capture harness ends the process itself after the fixture result
+# is written. Its one status line names a payload-free case; only listed names count.
+CAPTURE_PHASE = CONTRACT["captureStatus"]["phase"]
+HARNESS_LINE = CONTRACT["captureStatus"]["prefix"].encode("utf-8")
+HARNESS_REASONS = CONTRACT["captureStatus"]["cases"]
+MODEL_STATES = tuple(CONTRACT["modelState"]["states"])
+MODEL_FIELDS = tuple(CONTRACT["modelState"]["keys"])
+MODEL_LIMIT = CONTRACT["modelState"]["maximumCount"]
+
+
+def cells():
+    looks = FIXTURE["appearances"]
+    result = [(mode, look, FIXTURE["window"]) for mode in FIXTURES for look in looks]
+    result += [(mode, look, FIXTURE["largeWindow"]) for mode in FIXTURE["largeWindowModes"] for look in looks]
+    return result
+
+
+def initial_model(fixture):
+    """The model state compared before any window exists."""
+    return dict(CONTRACT["modes"][fixture]["initialModelState"])
+
+
+def expected_model(fixture):
+    """The model state a successful cell must report for this fixture."""
+    return dict(CONTRACT["modes"][fixture]["modelState"])
+
+
+def valid_model(value):
+    return model_ok(value, MODEL_FIELDS, MODEL_STATES, MODEL_LIMIT)
+
+
 def failure_report(cell, fixture, log):
     """Closed description of one failed cell: receipt fields whose values come
     only from the fixed lists above. Nothing the fixture process wrote is copied
     unless it is one of those values or a bounded model count.
     """
-    required = {"schema", "status", "phase", "reason", "interactionCount"}
-    optional = {"fixture", "expectedModelState", "modelState"}
+    required, optional = set(FAILURE["required"]), set(FAILURE["optional"])
     try:
-        data = read_bounded(cell / "fixture-failure.json", FAILURE_RECORD_LIMIT)
+        data = read_bounded(cell / RESULTS["failure"]["file"], FAILURE_RECORD_LIMIT)
     except ValueError:
         return {"failureReason": "invalid_failure_record"}
     if data is None:
         # The fixture wrote no record. With its result present, the capture
         # harness ended the process; otherwise nothing names the unmet state.
         try:
-            result = read_bounded(cell / "fixture-result.json", 4 * 1024 * 1024)
+            result = read_bounded(cell / RESULTS["cell"]["file"], 4 * 1024 * 1024)
             lines = (read_bounded(log, 1024 * 1024) or b"").splitlines()
         except ValueError:
             return {"failureReason": "failure_record_unavailable"}
@@ -195,7 +248,7 @@ def failure_report(cell, fixture, log):
             if line.startswith(HARNESS_LINE):
                 token = line[len(HARNESS_LINE):].decode("ascii", "replace")
                 reason = HARNESS_REASONS.get(token, "capture_failed")
-        return {"failureReason": reason, "failurePhase": "capture"}
+        return {"failureReason": reason, "failurePhase": CAPTURE_PHASE}
     try:
         record = strict_json(data)
     except (ValueError, RecursionError):
@@ -203,9 +256,9 @@ def failure_report(cell, fixture, log):
     count = record.get("interactionCount") if isinstance(record, dict) else None
     models = [record[key] for key in ("expectedModelState", "modelState") if key in record] if isinstance(record, dict) else []
     if (not isinstance(record, dict) or not required <= set(record) <= required | optional
-            or record["schema"] != FAILURE_SCHEMA or record["status"] != "FAIL"
+            or record["schema"] != FAILURE_SCHEMA or record["status"] != FAILURE["status"]
             or record["phase"] not in FAILURE_PHASES or record["reason"] not in FAILURE_REASONS
-            or type(count) is not int or not 0 <= count <= 64
+            or type(count) is not int or not 0 <= count <= FAILURE["maximumInteractionCount"]
             or record.get("fixture", fixture) != fixture
             or len(models) == 1 or not all(valid_model(model) for model in models)):
         return {"failureReason": "invalid_failure_record"}
@@ -217,22 +270,19 @@ def failure_report(cell, fixture, log):
 
 
 def build_plan(commit, execute):
+    """Run facts of this driver, then the contract manifest itself, unchanged."""
+    entry = CONTRACT["entryPoints"]
     return {"app": "for-Dictate", "platform": "macos-ui-check", "commit": commit,
             "nativeExecution": execute, "buildNumberAllocated": False, "signingRequested": False,
-            "command": ["/bin/bash", "scripts/forit-mini-ui-check.sh", "--execute"],
-            "requiredEnvironment": ["FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", "FORIT_COMMON_ROOT"],
+            "command": list(entry["route"]), "requiredEnvironment": list(entry["requiredEnvironment"]),
             "common_commit": COMMON_REVISION, "commonRevision": COMMON_REVISION,
             "fixtureCount": len(FIXTURES), "captureCellCount": len(cells()),
-            "fixtures": list(FIXTURES), "artifactPaths": ["build/forit-ui-check/receipt.json",
-                "build/forit-ui-check/evidence.zip"], "automaticLogCollection": "existing suffix collector",
+            "fixtures": list(FIXTURES), "artifactPaths": [RESULTS["receipt"]["file"], RESULTS["archive"]["file"]],
+            "automaticLogCollection": "existing suffix collector",
             "maximumEncodedScreenshotBytes": MAX_SCREENSHOTS,
             "maximumArchiveBytes": 40 * 1024 * 1024,
             "compileTimeoutSeconds": 1200, "captureCellTimeoutSeconds": 45,
-            "failureSchema": FAILURE_SCHEMA, "failurePhases": list(FAILURE_PHASES),
-            "failureReasons": list(FAILURE_REASONS), "driverFailureReasons": list(DRIVER_REASONS),
-            "modelStates": list(MODEL_STATES),
-            "initialModelStates": {name: model_record(INITIAL_MODEL[name]) for name in FIXTURES},
-            "finalModelStates": {name: expected_model(name) for name in FIXTURES},
+            "contractPath": CONTRACT_RELATIVE, "contractSHA256": CONTRACT_SHA256, "contract": CONTRACT,
             "realSupportAuth": False, "productionAppLaunched": False,
             "supportTransport": "injected synthetic responses", "credentials": "synthetic fixture only",
             "owner": "existing Apple launcher slot/Common gate/process-group/cleanup; no new schedule"}
@@ -242,10 +292,10 @@ def archive_evidence(output, receipt):
     """Whitelist finite outputs, including partial failure evidence. Never ZIP
     unrelated temporary files or overwrite another invocation's archive.
     """
-    archive = output / "evidence.zip"
+    archive = output / Path(RESULTS["archive"]["file"]).name
     total_png = 0
-    allowed = ("fixture-result.json", "fixture-failure.json", "fixture-failure-detail.json",
-               "native/screen.png", "native/screen.png.receipt.json", "native/screen.png.mark")
+    allowed = (RESULTS["cell"]["file"], RESULTS["failure"]["file"], RESULTS["failureDetail"]["file"],
+               *RESULTS["capture"])
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as zipped:
         for cell in sorted((output / "cells").glob("*")):
             if cell.is_symlink() or not cell.is_dir() or (cell / "native").is_symlink():
@@ -328,8 +378,8 @@ def main():
         print(json.dumps(plan, indent=2))
         return 0
     common = preflight(root, commit)
-    build = root / "build"
-    output = build / "forit-ui-check"
+    output = (root / RESULTS["receipt"]["file"]).parent
+    build = output.parent
     if build.is_symlink() or output.exists() or output.is_symlink():
         raise RuntimeError("Retain pre-existing or symlinked output for its owner; do not overwrite")
     os.umask(0o077)
@@ -341,7 +391,8 @@ def main():
     try:
         inputs = []
         package = output / "package"
-        source = package / "Sources" / "DictateCompanyUIFixture"
+        product = FIXTURE["product"]
+        source = package / "Sources" / product
         source.mkdir(parents=True)
         for relative in SOURCES:
             original = root / relative
@@ -362,9 +413,9 @@ def main():
         identity = json.dumps(common.name.lower())
         manifest = f'''// swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)],
+let package = Package(name: {json.dumps(product)}, platforms: [.macOS(.v15)],
     dependencies: [.package(path: {dependency})],
-    targets: [.executableTarget(name: "DictateCompanyUIFixture", dependencies: [
+    targets: [.executableTarget(name: {json.dumps(product)}, dependencies: [
         .product(name: "ForITCommon", package: {identity})])], swiftLanguageModes: [.v5])
 '''
         (package / "Package.swift").write_text(manifest, encoding="utf-8")
@@ -373,7 +424,7 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
         run(["/usr/bin/xcrun", "--show-sdk-version"], root, output / "sdk.log", timeout=30)
         phase = "compile"
         run(["/usr/bin/xcrun", "swift", "build", "--package-path", str(package), "--configuration", "debug",
-             "--product", "DictateCompanyUIFixture", "--jobs", "1"], root, output / "compile.log", timeout=1200)
+             "--product", product, "--jobs", "1"], root, output / "compile.log", timeout=1200)
         phase = "discover-product"
         product_stdout = output / "show-bin-path.stdout.log"
         run(["/usr/bin/xcrun", "swift", "build", "--package-path", str(package),
@@ -393,7 +444,7 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
         products = reported_products.resolve(strict=True)
         if not products.is_dir() or not products.is_relative_to(owned_package):
             raise RuntimeError("Native products directory is outside the owned fixture package")
-        executable = (products / "DictateCompanyUIFixture").resolve(strict=True)
+        executable = (products / product).resolve(strict=True)
         if not executable.is_file() or not executable.is_relative_to(owned_package):
             raise RuntimeError("Native executable is outside the owned fixture package")
         receipt["nativeProductsRelativePath"] = str(products.relative_to(owned_package))
@@ -401,7 +452,7 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
         receipt["productDiscoveryStdoutSHA256"] = hashlib.sha256(product_bytes).hexdigest()
         app = output / "ForIT Dictate UI Fixture.app" / "Contents"
         (app / "MacOS").mkdir(parents=True)
-        binary = app / "MacOS" / "DictateCompanyUIFixture"
+        binary = app / "MacOS" / product
         shutil.copy2(executable, binary)
         # Preserve genuine SwiftPM resource bundles at Bundle.main.bundleURL;
         # the original compiler inputs/build-path fallback also remain retained.
@@ -410,8 +461,8 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
                 raise RuntimeError("Unexpected symlinked resource bundle")
             shutil.copytree(bundle, app.parent / bundle.name)
         (app / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": "io.forit.dictate.ui-fixture", "CFBundleName": "ForIT Dictate",
-            "CFBundleDisplayName": "ForIT Dictate", "CFBundleExecutable": "DictateCompanyUIFixture",
+            "CFBundleIdentifier": FIXTURE["bundleIdentifier"], "CFBundleName": "ForIT Dictate",
+            "CFBundleDisplayName": "ForIT Dictate", "CFBundleExecutable": product,
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "0",
             "CFBundleDevelopmentRegion": "en", "LSUIElement": True}))
         receipt["fixtureExecutableSHA256"] = digest(binary)
@@ -421,13 +472,14 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
             name = f"{fixture}-{appearance}-{size}"
             cell = output / "cells" / name
             cell.mkdir(parents=True)
-            native_directory = cell / "native"
+            png, native, mark = (cell / relative for relative in RESULTS["capture"])
+            native_directory = png.parent
             native_directory.mkdir(mode=0o700)
             env = os.environ.copy()
-            env["FORIT_COMPANY_UI_OUTPUT"] = str(cell)
-            env["FORIT_COMPANY_UI_CAPTURE"] = str(native_directory)
-            command = [str(binary), "-forit-fixture", fixture, "-forit-shot", "screen.png",
-                       "-forit-appearance", appearance, "-forit-window", size, "-forit-settle", "3"]
+            env[FIXTURE["outputEnvironment"]] = str(cell)
+            env[FIXTURE["captureEnvironment"]] = str(native_directory)
+            chosen = {"{mode}": fixture, "{appearance}": appearance, "{window}": size}
+            command = [str(binary), *(chosen.get(argument, argument) for argument in FIXTURE["arguments"])]
             try:
                 run(command, cell, output / f"{name}.log", timeout=45, environment=env)
             except TimeoutError:
@@ -437,10 +489,7 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
                 # Name the first unmet state from the closed record, not from a log.
                 receipt.update(failureCell=name, **failure_report(cell, fixture, output / f"{name}.log"))
                 raise
-            png = native_directory / "screen.png"
-            native = native_directory / "screen.png.receipt.json"
-            mark = native_directory / "screen.png.mark"
-            result = cell / "fixture-result.json"
+            result = cell / RESULTS["cell"]["file"]
             if native_directory.resolve(strict=True) != native_directory or any(
                 p.is_symlink() or not p.is_file() for p in (png, native, mark, result)
             ):
@@ -465,7 +514,10 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
                     or [evidence.get("contentWidthPoints"), evidence.get("contentHeightPoints")] != [int(v) for v in size.split("x")]
                     or evidence.get("sourceCommit") != commit or evidence.get("commonRevision") != COMMON_REVISION
                     or evidence.get("syntheticOnly") is not True or evidence.get("surfaceIsAttachedSheet") is not False
-                    or evidence.get("productionView") != "DictionaryLandingView/CompanyDictionaryView"):
+                    or evidence.get("productionView") != "DictionaryLandingView/CompanyDictionaryView"
+                    or evidence.get("schema") != RESULTS["cell"]["schema"] or evidence.get("fixture") != fixture
+                    or evidence.get("fixtureVersion") != FIXTURE["version"]
+                    or not set(RESULTS["cell"]["keys"]) <= set(evidence)):
                 raise RuntimeError(f"Native identity/isolation mismatch for {name}")
             model = expected_model(fixture)
             reported = [evidence.get("modelState"), evidence.get("expectedModelState")]
@@ -511,7 +563,7 @@ let package = Package(name: "DictateCompanyUIFixture", platforms: [.macOS(.v15)]
                 receipt.update(status="FAIL", archiveError=str(error), acceptanceComplete=False)
                 exit_code = 1
         receipt["endedUTC"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        write_json(output / "receipt.json", receipt)
+        write_json(root / RESULTS["receipt"]["file"], receipt)
         write_json(output / "ui-evidence.log", receipt)
     return exit_code
 

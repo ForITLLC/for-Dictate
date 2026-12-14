@@ -1,0 +1,170 @@
+{
+  "schema": "forit.dictate.company-ui-check-contract.v1",
+  "version": 1,
+  "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e",
+  "entryPoints": {
+    "route": ["/bin/bash", "scripts/forit-mini-ui-check.sh", "--execute"],
+    "plan": ["/bin/bash", "scripts/forit-mini-ui-check.sh", "--plan"],
+    "driver": "scripts/check-company-dictionary-ui.py",
+    "requiredEnvironment": ["FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", "FORIT_COMMON_ROOT"]
+  },
+  "fixture": {
+    "version": "synthetic-support-feed-2",
+    "source": "forit/ui-fixtures/CompanyDictionaryUIFixture.swift",
+    "sources": [
+      "VoiceInk/Features/Dictionary/Workflows/SharedVocabulary.swift",
+      "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",
+      "VoiceInk/Features/Dictionary/Workflows/WordReplacementVariants.swift",
+      "VoiceInk/Infrastructure/Persistence/Models/WordReplacement.swift",
+      "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyCatalogLock.swift",
+      "VoiceInk/Features/Dictionary/Workflows/SharedVocabularyService.swift",
+      "VoiceInk/Infrastructure/Persistence/Models/VocabularyWord.swift",
+      "VoiceInk/Features/Dictionary/Workflows/CompanyDictionarySnapshot.swift",
+      "VoiceInk/Features/Dictionary/Workflows/CompanyDictionaryTransport.swift",
+      "VoiceInk/Features/Dictionary/Workflows/SupportCompanyDictionary.swift",
+      "VoiceInk/Features/Dictionary/Views/CompanyDictionaryView.swift",
+      "VoiceInk/Features/Dictionary/Views/DictionaryLandingView.swift",
+      "forit/ui-fixtures/CompanyDictionaryUIFixture.swift"
+    ],
+    "product": "DictateCompanyUIFixture",
+    "bundleIdentifier": "io.forit.dictate.ui-fixture",
+    "arguments": ["-forit-fixture", "{mode}", "-forit-shot", "screen.png", "-forit-appearance", "{appearance}", "-forit-window", "{window}", "-forit-settle", "3"],
+    "outputEnvironment": "FORIT_COMPANY_UI_OUTPUT",
+    "captureEnvironment": "FORIT_COMPANY_UI_CAPTURE",
+    "sourceCommitEnvironment": "FORIT_SOURCE_COMMIT",
+    "appearances": ["light", "dark"],
+    "window": "900x600",
+    "largeWindow": "1600x1000",
+    "largeWindowModes": ["full", "longnames"]
+  },
+  "modes": {
+    "full": {
+      "meaning": "Three synthetic terms are delivered, held, active and included.",
+      "initialModelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3}
+    },
+    "loading": {
+      "meaning": "No response has arrived and the client is in its initial state.",
+      "initialModelState": {"state": "loading", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0},
+      "modelState": {"state": "loading", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0}
+    },
+    "unavailable": {
+      "meaning": "The first response is a 503 and nothing is cached.",
+      "initialModelState": {"state": "unavailable", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0},
+      "modelState": {"state": "unavailable", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0}
+    },
+    "offline": {
+      "meaning": "A 503 follows a delivered publication and the cached terms stay in use.",
+      "initialModelState": {"state": "offline", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "offline", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3}
+    },
+    "empty": {
+      "meaning": "A publication with no terms is delivered.",
+      "initialModelState": {"state": "ready", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0},
+      "modelState": {"state": "ready", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0}
+    },
+    "search": {
+      "meaning": "A search by a spoken form finds one term.",
+      "initialModelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3}
+    },
+    "observed-search": {
+      "meaning": "A search by an observed spoken form finds one term.",
+      "initialModelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3}
+    },
+    "longnames": {
+      "meaning": "One spelling exceeds the limits, is shown read-only and is not included.",
+      "initialModelState": {"state": "ready", "termCount": 1, "activeTermCount": 1, "includedTermCount": 0},
+      "modelState": {"state": "ready", "termCount": 1, "activeTermCount": 1, "includedTermCount": 0}
+    },
+    "term-budget": {
+      "meaning": "280 terms are delivered and the term limit includes 256.",
+      "initialModelState": {"state": "ready", "termCount": 280, "activeTermCount": 280, "includedTermCount": 256},
+      "modelState": {"state": "ready", "termCount": 280, "activeTermCount": 280, "includedTermCount": 256}
+    },
+    "byte-budget": {
+      "meaning": "55 terms are delivered and the combined byte limit includes 41.",
+      "initialModelState": {"state": "ready", "termCount": 55, "activeTermCount": 55, "includedTermCount": 41},
+      "modelState": {"state": "ready", "termCount": 55, "activeTermCount": 55, "includedTermCount": 41}
+    },
+    "updated": {
+      "meaning": "A changed revision replaces three terms with one while the Dictionary is open.",
+      "initialModelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "ready", "termCount": 1, "activeTermCount": 1, "includedTermCount": 1}
+    },
+    "withdrawn": {
+      "meaning": "Access ends after delivery and nothing stays held, active or included.",
+      "initialModelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "unavailable", "termCount": 0, "activeTermCount": 0, "includedTermCount": 0}
+    },
+    "navigation": {
+      "meaning": "The section picker switches to the other sections and returns to company terms.",
+      "initialModelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3},
+      "modelState": {"state": "ready", "termCount": 3, "activeTermCount": 3, "includedTermCount": 3}
+    }
+  },
+  "accessModes": {"delivered": "full", "ended": "withdrawn"},
+  "modelState": {
+    "keys": ["state", "termCount", "activeTermCount", "includedTermCount"],
+    "states": ["loading", "unavailable", "offline", "ready"],
+    "maximumCount": 4096
+  },
+  "results": {
+    "cell": {
+      "file": "fixture-result.json",
+      "schema": "forit.dictate.company-ui-fixture.v2",
+      "keys": ["schema", "fixture", "fixtureVersion", "sourceCommit", "commonRevision", "syntheticOnly", "modelState", "expectedModelState"]
+    },
+    "failure": {"file": "fixture-failure.json", "schema": "forit.dictate.company-ui-fixture-failure.v2"},
+    "failureDetail": {"file": "fixture-failure-detail.json"},
+    "capture": ["native/screen.png", "native/screen.png.receipt.json", "native/screen.png.mark"],
+    "receipt": {
+      "file": "build/forit-ui-check/receipt.json",
+      "failureKeys": ["failureCell", "failureReason", "failurePhase", "failureInteractionCount", "failureExpectedModelState", "failureModelState"]
+    },
+    "archive": {"file": "build/forit-ui-check/evidence.zip"}
+  },
+  "failureRecord": {
+    "schema": "forit.dictate.company-ui-fixture-failure.v2",
+    "status": "FAIL",
+    "required": ["schema", "status", "phase", "reason", "interactionCount"],
+    "optional": ["fixture", "expectedModelState", "modelState"],
+    "maximumBytes": 65536,
+    "maximumInteractionCount": 64,
+    "phases": ["input", "model_preflight", "window", "interface", "model_refresh", "capture"],
+    "reasons": [
+      "invalid_input", "output_directory", "capture_directory", "synthetic_data",
+      "unexpected_request", "model_state", "model_publication", "model_term_count",
+      "model_active_count", "model_included_count", "model_exclusion", "model_withdrawal",
+      "surface_not_ordinary", "initial_surface_timeout", "status_timeout", "coverage_timeout",
+      "term_timeout", "empty_list_timeout", "previous_term_timeout", "updated_term_timeout",
+      "search_unavailable", "key_window_missing", "key_event_unavailable", "search_timeout",
+      "exclusion_timeout", "section_unavailable", "press_unavailable", "section_timeout",
+      "account_interface_present", "final_surface_timeout", "result_write",
+      "harness_arguments", "harness_fixture", "harness_surface", "harness_window",
+      "harness_directory", "harness_output_exists", "harness_write", "harness_other",
+      "harness_unhandled", "other_error"
+    ]
+  },
+  "driverReasons": {
+    "capture_failed": "The fixture process ended after writing its result and left no failure record.",
+    "failure_record_unavailable": "The fixture process ended without a result and without a failure record.",
+    "invalid_failure_record": "The failure record is not in the closed form.",
+    "model_result_mismatch": "A successful cell reported a model state other than the expected one.",
+    "cell_timeout": "The cell did not end within its time limit."
+  },
+  "captureStatus": {
+    "phase": "capture",
+    "prefix": "forit-shot: FAIL standalone own surface: ",
+    "cases": {
+      "invalidArguments": "harness_arguments",
+      "unknownFixture": "harness_fixture",
+      "wrongSurface": "harness_surface",
+      "invalidWindow": "harness_window",
+      "invalidOutputDirectory": "harness_directory",
+      "outputExists": "harness_output_exists",
+      "outputWriteFailed": "harness_write"
+    }
+  }
+}

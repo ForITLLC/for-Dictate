@@ -6,8 +6,9 @@ import Foundation
 import SwiftUI
 
 /// Closed failure vocabulary. `fixture-failure.json` carries one phase and one
-/// reason from these lists and no free text. scripts/check-company-dictionary-ui.py
-/// lists the same codes in the same order and its portable tests compare both files.
+/// reason from these lists and no free text. forit/company-ui-check-contract.json
+/// is the contract: it lists the same codes in the same order, and the portable
+/// tests fail when this file and the contract differ.
 private enum FixturePhase: String {
     case input = "input"
     case preflight = "model_preflight"
@@ -97,7 +98,7 @@ private struct ModelState: Equatable {
 }
 
 /// The state each synthetic response sequence must produce. One row per line:
-/// the portable tests read these rows and compare them with the driver's table.
+/// the portable tests read these rows and compare them with the contract.
 private enum FixtureModel {
     /// Before any window exists.
     static let initial: [String: ModelState] = [
@@ -600,7 +601,8 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         try await verifyModel(currentModel, version: currentVersion, dictionary: dictionary,
                               vocabulary: vocabulary, transport: transport)
         let evidence: [String: Any] = [
-            "schema": "forit.dictate.company-ui-fixture.v1", "fixture": fixture,
+            "schema": "forit.dictate.company-ui-fixture.v2", "fixture": fixture,
+            "fixtureVersion": "synthetic-support-feed-2",
             "sourceCommit": ProcessInfo.processInfo.environment["FORIT_SOURCE_COMMIT"] ?? "",
             "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e", "pid": ProcessInfo.processInfo.processIdentifier,
             "windowNumber": capturedSurface.windowNumber, "parentWindowNumber": window.windowNumber,
