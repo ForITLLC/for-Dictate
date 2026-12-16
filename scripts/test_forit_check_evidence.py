@@ -27,6 +27,9 @@ evidence = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(evidence)
 
 
+EXPECTED = json.loads((Path(__file__).resolve().parents[1] / "forit/integration-tests/sources.json").read_text())["expectedTestCount"]
+
+
 class CheckEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="dictate-check-evidence-offline-")
@@ -43,7 +46,7 @@ class CheckEvidenceTests(unittest.TestCase):
             "schema": "forit.dictate.integration-tests.v1", "status": "PASS", "exitCode": 0,
             "sourceCommit": "a" * 40, "sourceSHA256": {"synthetic/source.swift": "b" * 64},
             "jobs": 1, "processGroup": "inherited", "timeoutSeconds": 600,
-            "expectedTestCount": 95, "testCount": 95, "failureCount": 0,
+            "expectedTestCount": EXPECTED, "testCount": EXPECTED, "failureCount": 0,
             "testSummaryComplete": True, "timeout_cleanup_delegated": False,
             "retained_package_relative_path": None, "syntheticFixtureValid": True,
             "syntheticFixtureSHA256": hashlib.sha256(self.data).hexdigest(),
@@ -63,10 +66,10 @@ class CheckEvidenceTests(unittest.TestCase):
         self.assertEqual(fixture["sha256"], self.receipt["syntheticFixtureSHA256"])
         self.assertEqual(fixture["byteCount"], len(self.data))
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
-        for expected, actual in (
-            (95, 94), (94, 95), (90, 90), (93, 93), (96, 96),
-            (63, 63), (76, 76), (78, 78), (80, 80), (81, 81), (82, 82), (83, 83), (84, 84), (85, 85), (86, 86),
-        ):
+        # Every other count, matched or not, is stale: that covers each count this
+        # suite has had without repeating any of them here.
+        stale = [(count, count) for count in range(0, EXPECTED + 2) if count != EXPECTED]
+        for expected, actual in [(EXPECTED, EXPECTED - 1), (EXPECTED - 1, EXPECTED), *stale]:
             with self.subTest(expected=expected, actual=actual):
                 self.destination.write_text('{"status":"PASS","stale":true}', encoding="utf-8")
                 receipt = dict(self.receipt, expectedTestCount=expected, testCount=actual)

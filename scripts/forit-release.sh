@@ -164,6 +164,9 @@ ditto "$BUILT_APP" "$APP"
 INFO="$APP/Contents/Info.plist"
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" ]] || fail "bundle id is $(plist CFBundleIdentifier), expected $BUNDLE_ID"
+# The open-at-login default applies only to a build that declares itself the release.
+[[ $(plist ForITLaunchAtLoginReleaseIdentifier) == "$BUNDLE_ID" ]] \
+  || fail "ForITLaunchAtLoginReleaseIdentifier is '$(plist ForITLaunchAtLoginReleaseIdentifier 2>/dev/null)', expected $BUNDLE_ID"
 [[ $(plist CFBundleShortVersionString) == "$VERSION" ]] || fail "version is $(plist CFBundleShortVersionString), expected $VERSION"
 [[ $(plist CFBundleVersion) == "$BUILD" ]] || fail "build is $(plist CFBundleVersion), expected $BUILD"
 /usr/bin/python3 - "$INFO" "$OUT/bundle-info.json" <<'PY'

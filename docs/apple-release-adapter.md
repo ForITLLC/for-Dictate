@@ -15,8 +15,9 @@ The app-owned command is:
 
 `BUILD` is a required positive integer. `BUILD --plan` reads source metadata and
 prints a plan without native commands, network requests, credential probes or
-file writes. `BUILD --check-only` runs the 95 synthetic Swift checks through the
-same inherited native job. `--upload` is rejected: Dictate's established channel
+file writes. `BUILD --check-only` runs the synthetic Swift checks, exactly as many as
+`expectedTestCount` in `forit/integration-tests/sources.json`, through the same
+inherited native job. `--upload` is rejected: Dictate's established channel
 is a Developer ID signed, notarized DMG, not TestFlight or an App Store upload.
 
 For-dev's proposed manifest entry uses repository `for-Dictate-build`, cwd `.`,
@@ -83,7 +84,7 @@ This public-source API read does not schedule builds through GitHub Actions.
 
 ## Required checks and retained evidence
 
-The release keeps this sequence: exact 95 synthetic tests and a genuine producer
+The release keeps this sequence: exact manifest count of synthetic tests and a genuine producer
 fixture; pinned Whisper framework build; SDK package resolution and genuine
 `Package.resolved`; frozen package versions during the app build; zero compiler
 exit plus build-success marker; actual app bundle/version/build and no upstream

@@ -362,6 +362,8 @@
     "VoiceInk/Infrastructure/SystemIntegration/Context/TriggerInstalledApps.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Hardware/ClamshellStateMonitor.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Hardware/SystemArchitecture.swift",
+    "VoiceInk/Infrastructure/SystemIntegration/LaunchAtLoginController.swift",
+    "VoiceInk/Infrastructure/SystemIntegration/LaunchAtLoginDefault.swift",
     "VoiceInk/Infrastructure/SystemIntegration/LaunchAtLoginManager.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Lifecycle/LifecycleObserver.swift",
     "VoiceInk/Infrastructure/SystemIntegration/Lifecycle/UserSessionInputPolicy.swift",

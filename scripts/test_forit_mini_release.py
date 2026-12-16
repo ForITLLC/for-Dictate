@@ -22,6 +22,10 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "scripts/forit-mini-release.sh"
+MANIFEST = REPO / "forit/integration-tests/sources.json"
+# The plan program is sandboxed to json/sys and cannot read the manifest, so its
+# literal count is checked against the one declared in the manifest here.
+EXPECTED_TESTS = json.loads(MANIFEST.read_text())["expectedTestCount"]
 _ORIGINAL_POPEN = subprocess.Popen
 _ALLOWED_LAUNCH = None
 _PATCHES = []
@@ -261,7 +265,7 @@ class MiniReleaseContractTests(unittest.TestCase):
         plan = json.loads(result.stdout)
         self.assertIs(plan["nativeExecution"], False)
         self.assertIs(plan["upload"], False)
-        self.assertEqual(plan["tests"], 95)
+        self.assertEqual(plan["tests"], EXPECTED_TESTS)
         self.assertEqual(plan["channel"], "Developer ID notarized DMG")
         self.assertEqual(plan["requiredEnvironment"], ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN"])
         self.assertEqual([record["command"] for record in records], ["dirname", "git", "python3"])
@@ -365,7 +369,7 @@ class MiniReleaseContractTests(unittest.TestCase):
     def test_explicit_non_actions_plan_is_allowed(self):
         result, _ = self.invoke("1901", "--plan", actions="false")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["tests"], 95)
+        self.assertEqual(json.loads(result.stdout)["tests"], EXPECTED_TESTS)
 
 
 if __name__ == "__main__":
