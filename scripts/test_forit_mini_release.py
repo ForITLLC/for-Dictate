@@ -22,6 +22,8 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "scripts/forit-mini-release.sh"
+MANIFEST = REPO / "forit/integration-tests/sources.json"
+EXPECTED_TESTS = json.loads(MANIFEST.read_text())["expectedTestCount"]
 _ORIGINAL_POPEN = subprocess.Popen
 _ALLOWED_LAUNCH = None
 _PATCHES = []
@@ -195,6 +197,8 @@ class MiniReleaseContractTests(unittest.TestCase):
             directory.mkdir(parents=True, mode=0o700)
         self.adapter = self.scripts / ADAPTER.name
         self.adapter.write_bytes(self.source)
+        (self.root / "checkout/forit/integration-tests").mkdir(parents=True, mode=0o700)
+        (self.root / "checkout/forit/integration-tests/sources.json").write_bytes(MANIFEST.read_bytes())
         self.command_log = self.root / "commands.jsonl"
         # Even an erroneous gate bypass can reach only owned deny sentinels, never a real core.
         (self.scripts / "forit-release.sh").write_text(
@@ -261,7 +265,7 @@ class MiniReleaseContractTests(unittest.TestCase):
         plan = json.loads(result.stdout)
         self.assertIs(plan["nativeExecution"], False)
         self.assertIs(plan["upload"], False)
-        self.assertEqual(plan["tests"], 102)
+        self.assertEqual(plan["tests"], EXPECTED_TESTS)
         self.assertEqual(plan["channel"], "Developer ID notarized DMG")
         self.assertEqual(plan["requiredEnvironment"], ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN"])
         self.assertEqual([record["command"] for record in records], ["dirname", "git", "python3"])
@@ -365,7 +369,7 @@ class MiniReleaseContractTests(unittest.TestCase):
     def test_explicit_non_actions_plan_is_allowed(self):
         result, _ = self.invoke("1901", "--plan", actions="false")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["tests"], 102)
+        self.assertEqual(json.loads(result.stdout)["tests"], EXPECTED_TESTS)
 
 
 if __name__ == "__main__":

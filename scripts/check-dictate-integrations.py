@@ -38,6 +38,19 @@ let package = Package(
 '''
 
 
+MANIFEST = Path(__file__).resolve().parents[1] / "forit/integration-tests/sources.json"
+
+
+def manifest_expected_test_count(manifest=None):
+    """The one declared synthetic test count, read from the reviewed source manifest, never a receipt."""
+    if manifest is None:
+        manifest = json.loads(MANIFEST.read_text())
+    expected_count = manifest.get("expectedTestCount")
+    if type(expected_count) is not int or expected_count <= 0:
+        raise ValueError("manifest expectedTestCount must be a positive integer")
+    return expected_count
+
+
 def write_check_evidence(output, receipt):
     """Retain check-only evidence in the shared collector's existing .log allowlist."""
     destination = output / "check-evidence.log"
@@ -47,7 +60,7 @@ def write_check_evidence(output, receipt):
         completed = (receipt.get("exitCode") == 0 and receipt.get("testSummaryComplete") is True
                      and receipt.get("timeout_cleanup_delegated") is False
                      and receipt.get("syntheticFixtureValid") is True
-                     and receipt.get("testCount") == receipt.get("expectedTestCount") == 102
+                     and receipt.get("testCount") == receipt.get("expectedTestCount") == manifest_expected_test_count()
                      and receipt.get("failureCount") == 0)
         if not completed:
             raise ValueError("Check evidence requires completed, valid checks before retaining a fixture")
@@ -74,11 +87,12 @@ def main():
         parser.error("these native Foundation/SwiftData tests require the maintained Mac runner")
     if not 1 <= args.timeout_seconds <= 1200:
         parser.error("timeout must be 1..1200 seconds")
-    root = Path(__file__).resolve().parents[1]
-    manifest = json.loads((root / "forit/integration-tests/sources.json").read_text())
-    expected_count = manifest.get("expectedTestCount")
-    if type(expected_count) is not int or expected_count <= 0:
-        parser.error("manifest expectedTestCount must be a positive integer")
+    root = MANIFEST.parents[2]
+    manifest = json.loads(MANIFEST.read_text())
+    try:
+        expected_count = manifest_expected_test_count(manifest)
+    except ValueError as exc:
+        parser.error(str(exc))
     sources = [root / relative for relative in manifest["sources"]]
     tests = sorted({path for pattern in manifest["testPatterns"] for path in root.glob(pattern)})
     if not tests:

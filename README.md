@@ -32,7 +32,7 @@ scripts/forit-install.sh ForIT-Dictate-<version>-<build>.dmg
 
 Before it copies the app to /Applications, the script requires the matching checksum, ForIT's Developer ID signatures and Apple's stapled tickets for both the DMG and app. It refuses to replace a running app and leaves the installed app closed. It preserves the app's history, models and settings. On first launch, allow Microphone and Accessibility when macOS asks. Accessibility is what lets the app type into other apps.
 
-Dictate opens at login by default, so it is running again after a restart. Its first launch adds it to System Settings > General > Login Items. If you turn Launch at Login off in Dictate's settings or menu bar, or switch it off in Login Items, Dictate leaves it off. Debug and `make local` builds never add themselves.
+Dictate opens at login by default, so it is running again after a restart. The first launch from the Applications folder adds it to System Settings > General > Login Items. If you turn Launch at Login off in Dictate's settings or menu bar, or switch it off in Login Items, Dictate leaves it off. Debug and `make local` builds, copies run from anywhere else, and test runs never add themselves.
 
 ## How a release is built
 
