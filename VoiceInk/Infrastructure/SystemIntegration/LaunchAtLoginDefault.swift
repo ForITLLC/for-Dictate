@@ -1,5 +1,12 @@
 import Foundation
 
+/// The login item calls the write-time check needs: `SMAppService.mainApp` in the
+/// app, a spy in the tests.
+protocol LaunchAtLoginService {
+    var status: LaunchAtLoginDefault.Status { get }
+    func register() throws
+}
+
 /// ForIT Dictate opens at login on every ForIT Mac unless the person turns it off.
 ///
 /// The default is applied once per Mac account, on the first launch of an installed
@@ -7,6 +14,8 @@ import Foundation
 /// or the app's switch in System Settings > General > Login Items, decides, and
 /// Dictate never turns it back on by itself. A registration that fails is tried again
 /// on the next launch, because the default has not been applied yet.
+///
+/// Design: docs/launch-at-login.md.
 enum LaunchAtLoginDefault {
     static let releaseBundleIdentifier = "io.forit.dictate"
     static let appliedKey = "LaunchAtLoginForITDefaultApplied"
@@ -26,6 +35,17 @@ enum LaunchAtLoginDefault {
         case unknown
     }
 
+    /// The applied marker in the app's preferences.
+    enum AppliedState: Equatable, Sendable {
+        /// Never written: the default has not been applied on this Mac account.
+        case absent
+        /// `true`: the default or the person's choice has been recorded.
+        case applied
+        /// Anything else. Dictate cannot tell what happened, so it writes nothing
+        /// automatically and leaves the value as it is.
+        case invalid
+    }
+
     enum Decision: Equatable, Sendable {
         /// Register the app to open at login. Record the default as applied only
         /// if the registration settles (see `isSettled(_:)`).
@@ -34,6 +54,36 @@ enum LaunchAtLoginDefault {
         case recordApplied
         /// Do nothing.
         case none
+    }
+
+    /// What the automatic registration saw and did at the moment of writing.
+    enum WriteObservation: Equatable, Sendable {
+        /// `register()` was called. The status is the one read right after it.
+        case registered(Status, errorDescription: String?)
+        /// The write-time check left the registration alone. The status is the
+        /// one it read.
+        case declined(Status)
+        /// The person's choice replaced the request before it ran.
+        case superseded
+    }
+
+    enum Outcome: Equatable, Sendable {
+        /// Not an installed release, already applied, an unreadable marker, an
+        /// unknown status, or superseded by the person's choice: nothing was
+        /// registered and nothing was recorded.
+        case skipped
+        /// The existing registration was kept and the default recorded.
+        case keptExisting(Status)
+        /// Registered and recorded.
+        case registered(Status)
+        /// The registration did not settle. Nothing was recorded, so the next
+        /// launch tries again.
+        case notApplied(Status)
+    }
+
+    /// Whether this process runs inside an XCTest host.
+    static func isTestHost(environment: [String: String]) -> Bool {
+        testHostEnvironmentKeys.contains { environment[$0] != nil }
     }
 
     /// Only the installed release takes the default: the production bundle ID, in
@@ -48,7 +98,7 @@ enum LaunchAtLoginDefault {
         isLocalBuild: Bool
     ) -> Bool {
         guard bundleIdentifier == releaseBundleIdentifier, !isLocalBuild else { return false }
-        guard !testHostEnvironmentKeys.contains(where: { environment[$0] != nil }) else { return false }
+        guard !isTestHost(environment: environment) else { return false }
 
         let folder = bundleURL.standardizedFileURL.deletingLastPathComponent().path
         let applicationFolders = [
@@ -58,8 +108,8 @@ enum LaunchAtLoginDefault {
         return applicationFolders.contains(folder)
     }
 
-    static func decision(isEligibleInstall: Bool, alreadyApplied: Bool, status: Status) -> Decision {
-        guard isEligibleInstall, !alreadyApplied else { return .none }
+    static func decision(isEligibleInstall: Bool, appliedState: AppliedState, status: Status) -> Decision {
+        guard isEligibleInstall, appliedState == .absent else { return .none }
 
         switch status {
         case .enabled, .requiresApproval:
@@ -72,8 +122,6 @@ enum LaunchAtLoginDefault {
     }
 
     /// Whether an automatic registration may go ahead at the moment of writing.
-    /// The status is read again there, so a switch-off in System Settings between
-    /// the launch check and the write still stands.
     static func mayRegisterAutomatically(_ status: Status) -> Bool {
         status == .notRegistered || status == .notFound
     }
@@ -83,48 +131,64 @@ enum LaunchAtLoginDefault {
         status == .enabled || status == .requiresApproval
     }
 
-    enum Outcome: Equatable, Sendable {
-        /// Not an installed release, already applied, or an unknown status:
-        /// nothing was registered and nothing was recorded.
-        case skipped
-        /// The existing registration was kept and the default recorded.
-        case keptExisting(Status)
-        /// Registered and recorded.
-        case registered(Status)
-        /// The registration did not settle. Nothing was recorded, so the next
-        /// launch tries again.
-        case notApplied(Status)
+    /// The automatic write. It reads the status and the applied marker again at
+    /// the write, so a switch-off in System Settings (`requiresApproval`), a
+    /// recorded choice or an unreadable marker since the launch check still
+    /// stands. It never writes the marker.
+    static func registerAutomatically(service: LaunchAtLoginService, defaults: UserDefaults) -> WriteObservation {
+        let status = service.status
+        guard mayRegisterAutomatically(status), appliedState(in: defaults) == .absent else {
+            return .declined(status)
+        }
+
+        do {
+            try service.register()
+        } catch {
+            return .registered(service.status, errorDescription: error.localizedDescription)
+        }
+        return .registered(service.status, errorDescription: nil)
     }
 
-    /// Applies the default once. `registerAutomatically` reads the status again
-    /// at the write, registers only if `mayRegisterAutomatically` still holds and
-    /// the default is still unapplied, and returns the status after the attempt.
+    /// Applies the default once. The record is based on what the write itself
+    /// observed, never on a later read, so a change after the write cannot leave
+    /// the marker absent and turn Launch at Login back on at the next launch.
     static func apply(
         isEligibleInstall: Bool,
         defaults: UserDefaults,
         readStatus: () async -> Status,
-        registerAutomatically: () async -> Status
+        registerAutomatically: () async -> WriteObservation
     ) async -> Outcome {
-        guard isEligibleInstall, !hasApplied(in: defaults) else { return .skipped }
+        guard isEligibleInstall, appliedState(in: defaults) == .absent else { return .skipped }
 
         let status = await readStatus()
         // A choice made in the meantime (the toggle or a backup import) wins.
-        switch decision(isEligibleInstall: isEligibleInstall, alreadyApplied: hasApplied(in: defaults), status: status) {
+        switch decision(isEligibleInstall: isEligibleInstall, appliedState: appliedState(in: defaults), status: status) {
         case .none:
             return .skipped
         case .recordApplied:
             recordApplied(in: defaults)
             return .keptExisting(status)
         case .register:
-            let settled = await registerAutomatically()
-            guard isSettled(settled) else { return .notApplied(settled) }
-            recordApplied(in: defaults)
-            return .registered(settled)
+            switch await registerAutomatically() {
+            case .superseded:
+                return .skipped
+            case .declined(let observed):
+                guard isSettled(observed), appliedState(in: defaults) == .absent else { return .skipped }
+                recordApplied(in: defaults)
+                return .keptExisting(observed)
+            case .registered(let observed, _):
+                guard isSettled(observed) else { return .notApplied(observed) }
+                if appliedState(in: defaults) == .absent {
+                    recordApplied(in: defaults)
+                }
+                return .registered(observed)
+            }
         }
     }
 
-    static func hasApplied(in defaults: UserDefaults) -> Bool {
-        defaults.bool(forKey: appliedKey)
+    static func appliedState(in defaults: UserDefaults) -> AppliedState {
+        guard let value = defaults.object(forKey: appliedKey) else { return .absent }
+        return (value as? Bool) == true ? .applied : .invalid
     }
 
     static func recordApplied(in defaults: UserDefaults) {

@@ -3,6 +3,9 @@ import Foundation
 import ServiceManagement
 import os
 
+/// Launch at Login for the app's settings, menu bar and launch hook. The policy
+/// and its queue live in `LaunchAtLoginDefault` and `LaunchAtLoginController`.
+/// Design: docs/launch-at-login.md.
 @MainActor
 final class LaunchAtLoginManager: ObservableObject {
     static let shared = LaunchAtLoginManager()
@@ -11,50 +14,40 @@ final class LaunchAtLoginManager: ObservableObject {
     @Published private(set) var isUpdating = false
 
     private let logger = Logger(subsystem: "io.forit.dictate", category: "LaunchAtLogin")
-    private var isRefreshing = false
-    private var operationGeneration = 0
-    private var pendingRequest: RegistrationRequest?
-    private var updateTask: Task<Void, Never>?
+    private let controller: LaunchAtLoginController
 
     private init() {
-        refresh()
+        let environment = ProcessInfo.processInfo.environment
+        controller = LaunchAtLoginController(
+            backend: MainAppLaunchAtLoginBackend(),
+            defaults: .standard,
+            isEligibleInstall: LaunchAtLoginDefault.isEligibleInstall(
+                bundleIdentifier: Bundle.main.bundleIdentifier,
+                bundleURL: Bundle.main.bundleURL,
+                homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
+                environment: environment,
+                isLocalBuild: Self.isLocalBuild
+            ),
+            isTestHost: LaunchAtLoginDefault.isTestHost(environment: environment)
+        )
+        controller.onChange = { [weak self] in
+            guard let self else { return }
+            isEnabled = controller.isEnabled
+            isUpdating = controller.isUpdating
+        }
+        controller.log = { [logger] message in
+            logger.error("\(message, privacy: .public)")
+        }
     }
 
     func refresh() {
-        guard !isRefreshing, !isUpdating else { return }
-
-        isRefreshing = true
-        let generation = operationGeneration
-
-        Task {
-            let enabled = await Self.readEnabledStatus()
-            isRefreshing = false
-
-            guard generation == operationGeneration else { return }
-            isEnabled = enabled
-        }
+        controller.refresh()
     }
 
     /// Applies ForIT's open-at-login default once per Mac account. Called at launch.
     func applyForITDefaultIfNeeded() {
-        let isEligibleInstall = LaunchAtLoginDefault.isEligibleInstall(
-            bundleIdentifier: Bundle.main.bundleIdentifier,
-            bundleURL: Bundle.main.bundleURL,
-            homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
-            environment: ProcessInfo.processInfo.environment,
-            isLocalBuild: Self.isLocalBuild
-        )
-        guard isEligibleInstall, !LaunchAtLoginDefault.hasApplied(in: .standard) else { return }
-
         Task {
-            let outcome = await LaunchAtLoginDefault.apply(
-                isEligibleInstall: isEligibleInstall,
-                defaults: .standard,
-                readStatus: { await Self.readStatus() },
-                registerAutomatically: { await self.requestAutomaticRegistration() }
-            )
-
-            switch outcome {
+            switch await controller.applyDefault() {
             case .skipped:
                 break
             case .keptExisting(let status):
@@ -70,95 +63,11 @@ final class LaunchAtLoginManager: ObservableObject {
     /// The person's choice, from the toggle or a settings backup. It replaces the
     /// ForIT default for good.
     func setEnabled(_ enabled: Bool) {
-        LaunchAtLoginDefault.recordApplied(in: .standard)
-        operationGeneration += 1
-        isEnabled = enabled
-        enqueue(.person(enabled))
-    }
-
-    /// Runs the default's registration in the same queue as the person's
-    /// choices, after any change in flight, and returns the status afterwards.
-    private func requestAutomaticRegistration() async -> LaunchAtLoginDefault.Status {
-        while let task = updateTask {
-            await task.value
-        }
-
-        if !LaunchAtLoginDefault.hasApplied(in: .standard) {
-            enqueue(.automaticDefault)
-            if let task = updateTask {
-                await task.value
-            }
-        }
-
-        return await Self.readStatus()
-    }
-
-    private func enqueue(_ request: RegistrationRequest) {
-        pendingRequest = request
-
-        guard updateTask == nil else { return }
-
-        isUpdating = true
-        updateTask = Task { [weak self] in
-            await self?.applyPendingRequests()
-        }
+        controller.setEnabled(enabled)
     }
 
     func currentEnabledStatus() async -> Bool {
-        operationGeneration += 1
-
-        while true {
-            let generation = operationGeneration
-
-            if let updateTask {
-                await updateTask.value
-                continue
-            }
-
-            let enabled = await Self.readEnabledStatus()
-            guard generation == operationGeneration, updateTask == nil else {
-                continue
-            }
-
-            isEnabled = enabled
-            return enabled
-        }
-    }
-
-    private func applyPendingRequests() async {
-        while let request = pendingRequest {
-            pendingRequest = nil
-            let result: UpdateResult
-            switch request {
-            case .person(let enabled):
-                result = await Self.updateRegistration(enabled: enabled)
-            case .automaticDefault:
-                result = await Self.registerForITDefault()
-            }
-
-            if pendingRequest == nil {
-                isEnabled = result.isEnabled
-            }
-
-            if let errorDescription = result.errorDescription {
-                logger.error(
-                    "Failed to \(request.logDescription, privacy: .public) launch at login: \(errorDescription, privacy: .public)"
-                )
-            }
-        }
-
-        isUpdating = false
-        updateTask = nil
-    }
-
-    private nonisolated static func readEnabledStatus() async -> Bool {
-        await readStatus() == .enabled
-    }
-
-    private nonisolated static func readStatus() async -> LaunchAtLoginDefault.Status {
-        await Task.detached(priority: .utility) {
-            LaunchAtLoginDefault.Status(SMAppService.mainApp.status)
-        }.value
+        await controller.currentEnabledStatus()
     }
 
     private nonisolated static var isLocalBuild: Bool {
@@ -168,8 +77,18 @@ final class LaunchAtLoginManager: ObservableObject {
             false
         #endif
     }
+}
 
-    private nonisolated static func updateRegistration(enabled: Bool) async -> UpdateResult {
+/// `SMAppService.mainApp`, called off the main actor.
+@MainActor
+private final class MainAppLaunchAtLoginBackend: LaunchAtLoginBackend {
+    func readStatus() async -> LaunchAtLoginDefault.Status {
+        await Task.detached(priority: .utility) {
+            MainAppLoginItem().status
+        }.value
+    }
+
+    func update(enabled: Bool) async -> LaunchAtLoginUpdate {
         await Task.detached(priority: .utility) {
             let service = SMAppService.mainApp
 
@@ -182,66 +101,30 @@ final class LaunchAtLoginManager: ObservableObject {
                     try service.unregister()
                 }
             } catch {
-                return UpdateResult(
+                return LaunchAtLoginUpdate(
                     isEnabled: service.status == .enabled,
                     errorDescription: error.localizedDescription
                 )
             }
 
-            return UpdateResult(
-                isEnabled: service.status == .enabled,
-                errorDescription: nil
-            )
+            return LaunchAtLoginUpdate(isEnabled: service.status == .enabled, errorDescription: nil)
         }.value
     }
 
-    /// Registers for the ForIT default only if the status read at the write still
-    /// allows it and no choice has been recorded since the launch check. A switch-off
-    /// in System Settings (requiresApproval) or an unknown status is left alone.
-    private nonisolated static func registerForITDefault() async -> UpdateResult {
+    func registerAutomatically() async -> LaunchAtLoginDefault.WriteObservation {
         await Task.detached(priority: .utility) {
-            let service = SMAppService.mainApp
-            let status = LaunchAtLoginDefault.Status(service.status)
-
-            guard LaunchAtLoginDefault.mayRegisterAutomatically(status),
-                  !LaunchAtLoginDefault.hasApplied(in: .standard)
-            else {
-                return UpdateResult(isEnabled: status == .enabled, errorDescription: nil)
-            }
-
-            do {
-                try service.register()
-            } catch {
-                return UpdateResult(
-                    isEnabled: service.status == .enabled,
-                    errorDescription: error.localizedDescription
-                )
-            }
-
-            return UpdateResult(
-                isEnabled: service.status == .enabled,
-                errorDescription: nil
-            )
+            LaunchAtLoginDefault.registerAutomatically(service: MainAppLoginItem(), defaults: .standard)
         }.value
     }
+}
 
-    private enum RegistrationRequest {
-        case person(Bool)
-        case automaticDefault
-
-        var logDescription: String {
-            switch self {
-            case .person(let enabled):
-                enabled ? "enable" : "disable"
-            case .automaticDefault:
-                "apply the ForIT default for"
-            }
-        }
+private struct MainAppLoginItem: LaunchAtLoginService {
+    var status: LaunchAtLoginDefault.Status {
+        LaunchAtLoginDefault.Status(SMAppService.mainApp.status)
     }
 
-    private struct UpdateResult: Sendable {
-        let isEnabled: Bool
-        let errorDescription: String?
+    func register() throws {
+        try SMAppService.mainApp.register()
     }
 }
 

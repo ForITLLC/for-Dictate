@@ -47,6 +47,7 @@ struct VoiceInkApp: App {
 
         AppDefaults.registerDefaults()
         // ForIT Macs open Dictate at login unless the person has turned it off.
+        // Policy: docs/launch-at-login.md.
         LaunchAtLoginManager.shared.applyForITDefaultIfNeeded()
         StreamingKeysMigration.migrateSonioxV6()
         AppLanguagePreference.applyStored()

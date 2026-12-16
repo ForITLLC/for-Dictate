@@ -15,9 +15,9 @@ The app-owned command is:
 
 `BUILD` is a required positive integer. `BUILD --plan` reads source metadata and
 prints a plan without native commands, network requests, credential probes or
-file writes. `BUILD --check-only` runs the synthetic Swift checks (107, the count declared once
-as `expectedTestCount` in `forit/integration-tests/sources.json`) through the
-same inherited native job. `--upload` is rejected: Dictate's established channel
+file writes. `BUILD --check-only` runs the synthetic Swift checks, exactly as many as
+`expectedTestCount` in `forit/integration-tests/sources.json`, through the same
+inherited native job. `--upload` is rejected: Dictate's established channel
 is a Developer ID signed, notarized DMG, not TestFlight or an App Store upload.
 
 For-dev's proposed manifest entry uses repository `for-Dictate-build`, cwd `.`,
