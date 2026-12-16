@@ -46,6 +46,8 @@ struct VoiceInkApp: App {
         URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
 
         AppDefaults.registerDefaults()
+        // ForIT Macs open Dictate at login unless the person has turned it off.
+        LaunchAtLoginManager.shared.applyForITDefaultIfNeeded()
         StreamingKeysMigration.migrateSonioxV6()
         AppLanguagePreference.applyStored()
         AppAppearancePreference.applyStored()

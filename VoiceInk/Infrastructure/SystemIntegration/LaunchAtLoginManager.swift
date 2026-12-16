@@ -35,7 +35,51 @@ final class LaunchAtLoginManager: ObservableObject {
         }
     }
 
+    /// Applies ForIT's open-at-login default once per Mac account. Called at launch.
+    func applyForITDefaultIfNeeded() {
+        guard !LaunchAtLoginDefault.hasApplied(in: .standard) else { return }
+
+        Task {
+            let status = await Self.readStatus()
+            // A choice made in the meantime (the toggle or a backup import) wins.
+            let decision = LaunchAtLoginDefault.decision(
+                bundleIdentifier: Bundle.main.bundleIdentifier,
+                isLocalBuild: Self.isLocalBuild,
+                alreadyApplied: LaunchAtLoginDefault.hasApplied(in: .standard),
+                status: status
+            )
+
+            switch decision {
+            case .none:
+                return
+            case .recordApplied:
+                LaunchAtLoginDefault.recordApplied(in: .standard)
+                logger.notice("Launch at login default kept the existing registration: \(String(describing: status), privacy: .public)")
+            case .register:
+                requestRegistration(true)
+                if let updateTask {
+                    await updateTask.value
+                }
+
+                let settled = await Self.readStatus()
+                if LaunchAtLoginDefault.isSettled(settled) {
+                    LaunchAtLoginDefault.recordApplied(in: .standard)
+                    logger.notice("Registered to open at login by default: \(String(describing: settled), privacy: .public)")
+                } else {
+                    logger.error("Open at login default not applied, will retry next launch: \(String(describing: settled), privacy: .public)")
+                }
+            }
+        }
+    }
+
+    /// The person's choice, from the toggle or a settings backup. It replaces the
+    /// ForIT default for good.
     func setEnabled(_ enabled: Bool) {
+        LaunchAtLoginDefault.recordApplied(in: .standard)
+        requestRegistration(enabled)
+    }
+
+    private func requestRegistration(_ enabled: Bool) {
         operationGeneration += 1
         isEnabled = enabled
         pendingEnabledState = enabled
@@ -90,9 +134,21 @@ final class LaunchAtLoginManager: ObservableObject {
     }
 
     private nonisolated static func readEnabledStatus() async -> Bool {
+        await readStatus() == .enabled
+    }
+
+    private nonisolated static func readStatus() async -> LaunchAtLoginDefault.Status {
         await Task.detached(priority: .utility) {
-            SMAppService.mainApp.status == .enabled
+            LaunchAtLoginDefault.Status(SMAppService.mainApp.status)
         }.value
+    }
+
+    private nonisolated static var isLocalBuild: Bool {
+        #if LOCAL_BUILD
+            true
+        #else
+            false
+        #endif
     }
 
     private nonisolated static func updateRegistration(enabled: Bool) async -> UpdateResult {
@@ -124,5 +180,22 @@ final class LaunchAtLoginManager: ObservableObject {
     private struct UpdateResult: Sendable {
         let isEnabled: Bool
         let errorDescription: String?
+    }
+}
+
+extension LaunchAtLoginDefault.Status {
+    init(_ status: SMAppService.Status) {
+        switch status {
+        case .enabled:
+            self = .enabled
+        case .requiresApproval:
+            self = .requiresApproval
+        case .notFound:
+            self = .notFound
+        case .notRegistered:
+            self = .notRegistered
+        @unknown default:
+            self = .notRegistered
+        }
     }
 }
