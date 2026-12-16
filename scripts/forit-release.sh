@@ -229,6 +229,9 @@ BUILT_APP="$DERIVED/Build/Products/Release/VoiceInk.app"
 ditto "$BUILT_APP" "$APP"
 
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" ]] || fail "bundle id is $(plist CFBundleIdentifier), expected $BUNDLE_ID"
+# The open-at-login default applies only to a build that declares itself the release.
+[[ $(plist ForITLaunchAtLoginReleaseIdentifier) == "$BUNDLE_ID" ]] \
+  || fail "ForITLaunchAtLoginReleaseIdentifier is '$(plist ForITLaunchAtLoginReleaseIdentifier 2>/dev/null)', expected $BUNDLE_ID"
 [[ $(plist CFBundleShortVersionString) == "$VERSION" ]] || fail "version is $(plist CFBundleShortVersionString), expected $VERSION"
 [[ $(plist CFBundleVersion) == "$BUILD" ]] || fail "build is $(plist CFBundleVersion), expected $BUILD"
 /usr/bin/python3 - "$INFO" "$OUT/bundle-info.json" <<'PY'

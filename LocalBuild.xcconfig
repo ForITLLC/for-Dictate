@@ -13,3 +13,6 @@ PROVISIONING_PROFILE_SPECIFIER =
 
 // Add LOCAL_BUILD compilation flag so Swift code can use #if LOCAL_BUILD
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) LOCAL_BUILD
+
+// A local build is not the release: it never opens itself at login (docs/launch-at-login.md).
+FORIT_RELEASE_BUNDLE_IDENTIFIER =

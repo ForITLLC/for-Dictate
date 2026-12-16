@@ -1,5 +1,5 @@
 {
-  "expectedTestCount": 196,
+  "expectedTestCount": 219,
   "sources": [
     "VoiceInk/Features/History/Models/HistorySuccessPolicy.swift",
     "VoiceInk/Features/History/Integrations/TinycastHistorySnapshot.swift",
@@ -38,7 +38,9 @@
     "VoiceInk/Features/Dictionary/Workflows/VocabularyPhonetics.swift",
     "VoiceInk/Features/Dictionary/Workflows/CompanySpellingRules.swift",
     "VoiceInk/Features/Dictionary/Workflows/WordReplacementVariants.swift",
-    "VoiceInk/Infrastructure/Persistence/Models/WordReplacement.swift"
+    "VoiceInk/Infrastructure/Persistence/Models/WordReplacement.swift",
+    "VoiceInk/Infrastructure/SystemIntegration/LaunchAtLoginDefault.swift",
+    "VoiceInk/Infrastructure/SystemIntegration/LaunchAtLoginController.swift"
   ],
   "testPatterns": [
     "Tests/VoiceInkTests/TinycastHistory*Tests.swift",
@@ -55,6 +57,7 @@
     "Tests/VoiceInkTests/SupportCompanyDictionaryTests.swift",
     "Tests/VoiceInkTests/CompanyDictionaryStoreTests.swift",
     "Tests/VoiceInkTests/CompanyVocabularyProjectionTests.swift",
-    "Tests/VoiceInkTests/RecordingVocabularyTests.swift"
+    "Tests/VoiceInkTests/RecordingVocabularyTests.swift",
+    "Tests/VoiceInkTests/LaunchAtLogin*Tests.swift"
   ]
 }

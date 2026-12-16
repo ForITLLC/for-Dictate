@@ -26,7 +26,18 @@ from xml.parsers.expat import ExpatError
 SCHEMA = "forit.dictate.release-evidence.v1"
 RECEIPT_NAME = "release-evidence.log"
 MAX_FILE_BYTES = 16 * 1024 * 1024
-EXPECTED_TEST_COUNT = 196
+MANIFEST = Path(__file__).resolve().parents[1] / "forit/integration-tests/sources.json"
+
+
+def manifest_expected_test_count():
+    """The synthetic test count declared once in the reviewed source manifest, never taken from a receipt."""
+    value = json.loads(MANIFEST.read_text(encoding="utf-8")).get("expectedTestCount")
+    if type(value) is not int or value <= 0:
+        raise ValueError("manifest expectedTestCount must be a positive integer")
+    return value
+
+
+EXPECTED_TEST_COUNT = manifest_expected_test_count()
 BUNDLE_ID = "io.forit.dictate"
 FILES = (
     "SOURCE.txt", "Package.resolved", "codesign.txt", "entitlements.plist",
