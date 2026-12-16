@@ -11,13 +11,17 @@ protocol LaunchAtLoginService {
 ///
 /// The default is applied once per Mac account, on the first launch of an installed
 /// release that carries it. After that, Launch at Login in Dictate's settings or menu,
-/// or the app's switch in System Settings > General > Login Items, decides, and
-/// Dictate never turns it back on by itself. A registration that fails is tried again
-/// on the next launch, because the default has not been applied yet.
+/// or Open at Login in System Settings > General > Login Items, decides, and Dictate
+/// never turns it back on by itself. A registration that fails is tried again on the
+/// next launch, because the default has not been applied yet.
 ///
 /// Design: docs/launch-at-login.md.
 enum LaunchAtLoginDefault {
-    static let releaseBundleIdentifier = "io.forit.dictate"
+    /// The Info.plist key that names the release build. VoiceInk/Info.plist sets it to
+    /// `$(FORIT_RELEASE_BUNDLE_IDENTIFIER)`, which only the app's Release configuration
+    /// defines, as `$(PRODUCT_BUNDLE_IDENTIFIER)`. Debug and `make local` builds leave
+    /// it empty.
+    static let releaseIdentifierInfoKey = "ForITLaunchAtLoginReleaseIdentifier"
     static let appliedKey = "LaunchAtLoginForITDefaultApplied"
 
     /// Environment keys Xcode sets in an XCTest host process.
@@ -27,8 +31,9 @@ enum LaunchAtLoginDefault {
     enum Status: Equatable, Sendable {
         case enabled
         case notRegistered
-        /// Registered, but switched off in System Settings, by the person or by
-        /// device management. That choice stands.
+        /// Registered, but not allowed to open at login until it is approved in
+        /// System Settings > General > Login Items, for example because device
+        /// management or the person turned it off there. That stands.
         case requiresApproval
         case notFound
         /// A status this build does not know. Nothing is registered or recorded.
@@ -68,10 +73,16 @@ enum LaunchAtLoginDefault {
     }
 
     enum Outcome: Equatable, Sendable {
-        /// Not an installed release, already applied, an unreadable marker, an
-        /// unknown status, or superseded by the person's choice: nothing was
-        /// registered and nothing was recorded.
+        /// Not an installed release, already applied, or superseded by the
+        /// person's choice: nothing was registered and nothing was recorded.
         case skipped
+        /// The applied marker holds something other than `true`. Nothing was
+        /// registered and the value was left as it is, so the default stays off
+        /// until the person sets Launch at Login.
+        case markerUnreadable
+        /// `SMAppService` reported a status this build does not know. Nothing was
+        /// registered or recorded, so the next launch checks again.
+        case statusUnknown
         /// The existing registration was kept and the default recorded.
         case keptExisting(Status)
         /// Registered and recorded.
@@ -86,26 +97,42 @@ enum LaunchAtLoginDefault {
         testHostEnvironmentKeys.contains { environment[$0] != nil }
     }
 
-    /// Only the installed release takes the default: the production bundle ID, in
-    /// /Applications or ~/Applications, not a `make local` build and not an XCTest
-    /// host. The scheme's Release test action and copies run from DerivedData or
-    /// Downloads carry the production ID too, so the ID alone is not enough.
+    /// The bundle ID the build declares as the release (see `releaseIdentifierInfoKey`),
+    /// or nil for a build that declares none.
+    static func releaseBundleIdentifier(infoDictionary: [String: Any]?) -> String? {
+        guard let value = infoDictionary?[releaseIdentifierInfoKey] as? String else { return nil }
+        let identifier = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An unexpanded build setting is not a declaration.
+        guard !identifier.isEmpty, !identifier.contains("$(") else { return nil }
+        return identifier
+    }
+
+    /// The Applications folders an installed app runs from: /Applications and
+    /// ~/Applications on macOS.
+    static func applicationFolders(fileManager: FileManager = .default) -> [URL] {
+        fileManager.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+    }
+
+    /// Only the installed release takes the default: a build whose bundle ID is the
+    /// release ID its build configuration declares, directly in an Applications
+    /// folder, not a `make local` build and not an XCTest host. The scheme's Release
+    /// test action and copies run from DerivedData or Downloads carry the release ID
+    /// too, so the ID alone is not enough.
     static func isEligibleInstall(
         bundleIdentifier: String?,
+        releaseBundleIdentifier: String?,
         bundleURL: URL,
-        homeDirectory: URL,
+        applicationFolders: [URL],
         environment: [String: String],
         isLocalBuild: Bool
     ) -> Bool {
-        guard bundleIdentifier == releaseBundleIdentifier, !isLocalBuild else { return false }
+        guard let releaseBundleIdentifier, bundleIdentifier == releaseBundleIdentifier, !isLocalBuild else {
+            return false
+        }
         guard !isTestHost(environment: environment) else { return false }
 
         let folder = bundleURL.standardizedFileURL.deletingLastPathComponent().path
-        let applicationFolders = [
-            "/Applications",
-            homeDirectory.standardizedFileURL.appendingPathComponent("Applications").path,
-        ]
-        return applicationFolders.contains(folder)
+        return applicationFolders.contains { $0.standardizedFileURL.path == folder }
     }
 
     static func decision(isEligibleInstall: Bool, appliedState: AppliedState, status: Status) -> Decision {
@@ -132,7 +159,7 @@ enum LaunchAtLoginDefault {
     }
 
     /// The automatic write. It reads the status and the applied marker again at
-    /// the write, so a switch-off in System Settings (`requiresApproval`), a
+    /// the write, so an item now waiting for approval (`requiresApproval`), a
     /// recorded choice or an unreadable marker since the launch check still
     /// stands. It never writes the marker.
     static func registerAutomatically(service: LaunchAtLoginService, defaults: UserDefaults) -> WriteObservation {
@@ -158,22 +185,26 @@ enum LaunchAtLoginDefault {
         readStatus: () async -> Status,
         registerAutomatically: () async -> WriteObservation
     ) async -> Outcome {
-        guard isEligibleInstall, appliedState(in: defaults) == .absent else { return .skipped }
+        guard isEligibleInstall else { return .skipped }
+        let markerAtLaunch = appliedState(in: defaults)
+        guard markerAtLaunch == .absent else { return notApplied(marker: markerAtLaunch, status: nil) }
 
         let status = await readStatus()
         // A choice made in the meantime (the toggle or a backup import) wins.
-        switch decision(isEligibleInstall: isEligibleInstall, appliedState: appliedState(in: defaults), status: status) {
+        let marker = appliedState(in: defaults)
+        switch decision(isEligibleInstall: isEligibleInstall, appliedState: marker, status: status) {
         case .none:
-            return .skipped
+            return notApplied(marker: marker, status: status)
         case .recordApplied:
             recordApplied(in: defaults)
             return .keptExisting(status)
         case .register:
             switch await registerAutomatically() {
             case .superseded:
-                return .skipped
+                return notApplied(marker: appliedState(in: defaults), status: nil)
             case .declined(let observed):
-                guard isSettled(observed), appliedState(in: defaults) == .absent else { return .skipped }
+                let marker = appliedState(in: defaults)
+                guard isSettled(observed), marker == .absent else { return notApplied(marker: marker, status: observed) }
                 recordApplied(in: defaults)
                 return .keptExisting(observed)
             case .registered(let observed, _):
@@ -183,6 +214,19 @@ enum LaunchAtLoginDefault {
                 }
                 return .registered(observed)
             }
+        }
+    }
+
+    /// Why nothing was registered or recorded: an unreadable marker, an unknown
+    /// status, or (otherwise) a choice already recorded.
+    private static func notApplied(marker: AppliedState, status: Status?) -> Outcome {
+        switch marker {
+        case .invalid:
+            return .markerUnreadable
+        case .applied:
+            return .skipped
+        case .absent:
+            return status == .unknown ? .statusUnknown : .skipped
         }
     }
 

@@ -66,11 +66,10 @@ class CheckEvidenceTests(unittest.TestCase):
         self.assertEqual(fixture["sha256"], self.receipt["syntheticFixtureSHA256"])
         self.assertEqual(fixture["byteCount"], len(self.data))
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
-        for expected, actual in (
-            (EXPECTED, EXPECTED - 1), (EXPECTED - 1, EXPECTED), (EXPECTED + 1, EXPECTED + 1),
-            (90, 90), (95, 95), (102, 102), (103, 103),
-            (63, 63), (76, 76), (78, 78), (80, 80), (81, 81), (82, 82), (83, 83), (84, 84), (85, 85), (86, 86),
-        ):
+        # Every other count, matched or not, is stale: that covers each count this
+        # suite has had without repeating any of them here.
+        stale = [(count, count) for count in range(0, EXPECTED + 2) if count != EXPECTED]
+        for expected, actual in [(EXPECTED, EXPECTED - 1), (EXPECTED - 1, EXPECTED), *stale]:
             with self.subTest(expected=expected, actual=actual):
                 self.destination.write_text('{"status":"PASS","stale":true}', encoding="utf-8")
                 receipt = dict(self.receipt, expectedTestCount=expected, testCount=actual)

@@ -23,8 +23,9 @@ final class LaunchAtLoginManager: ObservableObject {
             defaults: .standard,
             isEligibleInstall: LaunchAtLoginDefault.isEligibleInstall(
                 bundleIdentifier: Bundle.main.bundleIdentifier,
+                releaseBundleIdentifier: LaunchAtLoginDefault.releaseBundleIdentifier(infoDictionary: Bundle.main.infoDictionary),
                 bundleURL: Bundle.main.bundleURL,
-                homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
+                applicationFolders: LaunchAtLoginDefault.applicationFolders(),
                 environment: environment,
                 isLocalBuild: Self.isLocalBuild
             ),
@@ -50,6 +51,10 @@ final class LaunchAtLoginManager: ObservableObject {
             switch await controller.applyDefault() {
             case .skipped:
                 break
+            case .markerUnreadable:
+                logger.error("Open at login default not applied: the applied marker \(LaunchAtLoginDefault.appliedKey, privacy: .public) in the app's preferences is not true. Launch at Login in Settings replaces it.")
+            case .statusUnknown:
+                logger.error("Open at login default not applied: the login item status is one this build does not know. Will check again next launch.")
             case .keptExisting(let status):
                 logger.notice("Launch at login default kept the existing registration: \(String(describing: status), privacy: .public)")
             case .registered(let status):

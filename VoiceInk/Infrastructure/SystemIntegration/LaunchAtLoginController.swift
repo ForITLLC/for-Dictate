@@ -72,9 +72,8 @@ final class LaunchAtLoginController {
     /// Applies ForIT's open-at-login default once per Mac account.
     @discardableResult
     func applyDefault() async -> LaunchAtLoginDefault.Outcome {
-        guard isEligibleInstall, LaunchAtLoginDefault.appliedState(in: defaults) == .absent else { return .skipped }
-
-        return await LaunchAtLoginDefault.apply(
+        // `apply` checks eligibility and the marker before any status read.
+        await LaunchAtLoginDefault.apply(
             isEligibleInstall: isEligibleInstall,
             defaults: defaults,
             readStatus: { await self.backend.readStatus() },

@@ -29,9 +29,17 @@ final class LoginItemSpy: LaunchAtLoginService {
 }
 
 final class LaunchAtLoginDefaultTests: XCTestCase {
-    private let release = LaunchAtLoginDefault.releaseBundleIdentifier
-    private let home = URL(fileURLWithPath: "/Users/person", isDirectory: true)
-    private let installed = URL(fileURLWithPath: "/Applications/ForIT Dictate.app", isDirectory: true)
+    /// A release ID read through the same Info.plist lookup the app uses.
+    private let release = LaunchAtLoginDefault.releaseBundleIdentifier(
+        infoDictionary: [LaunchAtLoginDefault.releaseIdentifierInfoKey: "example.dictate.release"]
+    )
+    /// The system's Applications folders (empty where the platform has none), plus
+    /// one injected folder so the rule is exercised on every platform.
+    private let lookedUpFolders = LaunchAtLoginDefault.applicationFolders()
+    private let injectedFolder = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        .appendingPathComponent("Applications-\(UUID().uuidString)", isDirectory: true)
+    private var applicationFolders: [URL] { lookedUpFolders + [injectedFolder] }
+    private var installed: URL { injectedFolder.appendingPathComponent("ForIT Dictate.app", isDirectory: true) }
 
     func testFirstLaunchOfTheReleaseRegistersToOpenAtLogin() {
         for status in [LaunchAtLoginDefault.Status.notRegistered, .notFound] {
@@ -43,7 +51,7 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
         XCTAssertEqual(decide(status: .enabled), .recordApplied)
     }
 
-    func testSwitchedOffInSystemSettingsStaysOff() {
+    func testAnItemAwaitingApprovalIsLeftAsItIs() {
         XCTAssertEqual(decide(status: .requiresApproval), .recordApplied)
         XCTAssertTrue(LaunchAtLoginDefault.isSettled(.requiresApproval))
         XCTAssertFalse(LaunchAtLoginDefault.mayRegisterAutomatically(.requiresApproval))
@@ -63,29 +71,75 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
         XCTAssertFalse(LaunchAtLoginDefault.mayRegisterAutomatically(.unknown))
     }
 
+    func testTheReleaseIdentityComesFromTheBuildConfiguration() throws {
+        let key = LaunchAtLoginDefault.releaseIdentifierInfoKey
+        XCTAssertEqual(LaunchAtLoginDefault.releaseBundleIdentifier(infoDictionary: [key: "example.release"]), "example.release")
+        XCTAssertEqual(LaunchAtLoginDefault.releaseBundleIdentifier(infoDictionary: [key: " example.release\n"]), "example.release")
+
+        // Debug leaves the setting undefined and `make local` empties it.
+        let undeclared: [[String: Any]?] = [
+            nil, [:], [key: ""], [key: "  "], [key: "$(FORIT_RELEASE_BUNDLE_IDENTIFIER)"], [key: 1],
+        ]
+        for info in undeclared {
+            XCTAssertNil(LaunchAtLoginDefault.releaseBundleIdentifier(infoDictionary: info), "\(String(describing: info))")
+        }
+
+        // A build that declares no release is never eligible, whatever its ID.
+        let release = try XCTUnwrap(release)
+        for identifier in [release, "example.other", nil] {
+            XCTAssertFalse(
+                LaunchAtLoginDefault.isEligibleInstall(
+                    bundleIdentifier: identifier,
+                    releaseBundleIdentifier: nil,
+                    bundleURL: installed,
+                    applicationFolders: applicationFolders,
+                    environment: [:],
+                    isLocalBuild: false
+                ),
+                identifier ?? "nil"
+            )
+        }
+    }
+
+    func testTheApplicationFoldersComeFromTheSystemLookup() {
+        XCTAssertEqual(
+            lookedUpFolders,
+            FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+        )
+        #if os(macOS)
+            XCTAssertFalse(lookedUpFolders.isEmpty)
+        #endif
+        for folder in lookedUpFolders {
+            XCTAssertTrue(eligible(bundleURL: folder.appendingPathComponent("ForIT Dictate.app")), folder.path)
+            XCTAssertFalse(eligible(bundleURL: folder.appendingPathComponent("Utilities/ForIT Dictate.app")), folder.path)
+        }
+    }
+
     func testOnlyTheInstalledReleaseIsEligible() {
+        XCTAssertNotNil(release)
         XCTAssertTrue(eligible())
         XCTAssertEqual(
             LaunchAtLoginDefault.decision(isEligibleInstall: false, appliedState: .absent, status: .notRegistered),
             .none
         )
-        XCTAssertTrue(eligible(bundleURL: home.appendingPathComponent("Applications/ForIT Dictate.app")))
-        XCTAssertTrue(eligible(bundleURL: URL(fileURLWithPath: "/Applications/../Applications/ForIT Dictate.app")))
+        XCTAssertTrue(eligible(bundleURL: injectedFolder.appendingPathComponent("../\(injectedFolder.lastPathComponent)/ForIT Dictate.app")))
 
-        for identifier in ["io.forit.dictate.dev", "io.forit.dictate.tests", "com.prakashjoshipax.VoiceInk", nil] {
+        for identifier in [(release ?? "") + ".dev", "example.other", nil] {
             XCTAssertFalse(eligible(bundleIdentifier: identifier), "\(identifier ?? "nil")")
         }
         XCTAssertFalse(eligible(isLocalBuild: true))
 
-        for path in [
-            "/Users/person/Library/Developer/Xcode/DerivedData/VoiceInk-abc/Build/Products/Release/VoiceInk.app",
-            "/Users/person/Downloads/ForIT Dictate.app",
-            "/Volumes/ForIT Dictate/ForIT Dictate.app",
-            "/Applications/Utilities/ForIT Dictate.app",
-            "/private/var/folders/xy/T/AppTranslocation/1234/d/ForIT Dictate.app",
+        for url in [
+            URL(fileURLWithPath: "/Users/person/Library/Developer/Xcode/DerivedData/VoiceInk-abc/Build/Products/Release/VoiceInk.app"),
+            URL(fileURLWithPath: "/Users/person/Downloads/ForIT Dictate.app"),
+            URL(fileURLWithPath: "/Volumes/ForIT Dictate/ForIT Dictate.app"),
+            URL(fileURLWithPath: "/private/var/folders/xy/T/AppTranslocation/1234/d/ForIT Dictate.app"),
+            injectedFolder.appendingPathComponent("Utilities/ForIT Dictate.app"),
+            injectedFolder.deletingLastPathComponent().appendingPathComponent("ForIT Dictate.app"),
         ] {
-            XCTAssertFalse(eligible(bundleURL: URL(fileURLWithPath: path)), path)
+            XCTAssertFalse(eligible(bundleURL: url), url.path)
         }
+        XCTAssertFalse(eligible(applicationFolders: []))
 
         for key in LaunchAtLoginDefault.testHostEnvironmentKeys {
             XCTAssertFalse(eligible(environment: [key: "/tmp/x"]), key)
@@ -95,14 +149,15 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
     }
 
     func testTheReleaseTestHostRegistersNothingAndWritesNoPreference() async throws {
-        // The scheme's test action builds Release, so the host app carries the
-        // production bundle ID, runs from DerivedData and has XCTest's environment.
+        // The scheme's test action builds Release, so the host app declares the
+        // release ID, runs from DerivedData and has XCTest's environment.
         let defaults = try makeDefaults()
         let spy = LoginItemSpy(.notRegistered)
         let isEligibleInstall = LaunchAtLoginDefault.isEligibleInstall(
             bundleIdentifier: release,
+            releaseBundleIdentifier: release,
             bundleURL: URL(fileURLWithPath: "/Users/person/Library/Developer/Xcode/DerivedData/VoiceInk-abc/Build/Products/Release/VoiceInk.app"),
-            homeDirectory: home,
+            applicationFolders: applicationFolders,
             environment: ["XCTestConfigurationFilePath": "/tmp/session.xctestconfiguration"],
             isLocalBuild: false
         )
@@ -125,6 +180,7 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
         let spy = LoginItemSpy(.notRegistered)
 
         let first = await applyWithRealWrite(spy: spy, defaults: defaults)
+        // The person removes Dictate from Open at Login in System Settings.
         spy.current = .notRegistered
         let second = await applyWithRealWrite(spy: spy, defaults: defaults)
 
@@ -134,9 +190,9 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
         XCTAssertEqual(LaunchAtLoginDefault.appliedState(in: defaults), .applied)
     }
 
-    func testTheWriteLeavesASwitchOffInSystemSettingsAlone() async throws {
-        // The launch check saw no registration; by the write the person had
-        // switched Dictate off in System Settings.
+    func testTheWriteLeavesAnItemAwaitingApprovalAlone() async throws {
+        // The launch check saw no registration; by the write the item was
+        // registered but awaiting approval in Login Items.
         let defaults = try makeDefaults()
         let spy = LoginItemSpy(.requiresApproval)
 
@@ -194,10 +250,27 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
                 registerAutomatically: { LaunchAtLoginDefault.registerAutomatically(service: spy, defaults: defaults) }
             )
 
-            XCTAssertEqual(outcome, .skipped, "\(value)")
+            XCTAssertEqual(outcome, .markerUnreadable, "\(value)")
+            XCTAssertEqual(spy.statusReads, 1, "only the direct write-time check above read the status")
             XCTAssertEqual(spy.registerCalls, 0, "\(value)")
             XCTAssertEqual(LaunchAtLoginDefault.appliedState(in: defaults), .invalid, "\(value)")
         }
+
+        // The marker turns unreadable between the launch check and the write.
+        let defaults = try makeDefaults()
+        let spy = LoginItemSpy(.notRegistered)
+        let outcome = await LaunchAtLoginDefault.apply(
+            isEligibleInstall: true,
+            defaults: defaults,
+            readStatus: { spy.status },
+            registerAutomatically: {
+                defaults.set("applied", forKey: LaunchAtLoginDefault.appliedKey)
+                return LaunchAtLoginDefault.registerAutomatically(service: spy, defaults: defaults)
+            }
+        )
+        XCTAssertEqual(outcome, .markerUnreadable)
+        XCTAssertEqual(spy.registerCalls, 0)
+        XCTAssertEqual(defaults.string(forKey: LaunchAtLoginDefault.appliedKey), "applied")
     }
 
     func testTheRecordUsesWhatTheWriteObservedNotALaterRead() async throws {
@@ -222,15 +295,40 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
         XCTAssertEqual(LaunchAtLoginDefault.appliedState(in: defaults), .applied)
     }
 
-    func testAnUnknownStatusAtLaunchLeavesThePreferenceUnwritten() async throws {
+    func testAnUnknownStatusIsReportedAndLeavesThePreferenceUnwritten() async throws {
+        // At the launch check.
         let defaults = try makeDefaults()
         let spy = LoginItemSpy(.unknown)
 
         let outcome = await applyWithRealWrite(spy: spy, defaults: defaults)
 
-        XCTAssertEqual(outcome, .skipped)
+        XCTAssertEqual(outcome, .statusUnknown)
         XCTAssertEqual(spy.registerCalls, 0)
         XCTAssertNil(defaults.object(forKey: LaunchAtLoginDefault.appliedKey))
+
+        // At the write.
+        let atWrite = await LaunchAtLoginDefault.apply(
+            isEligibleInstall: true,
+            defaults: defaults,
+            readStatus: { .notRegistered },
+            registerAutomatically: { LaunchAtLoginDefault.registerAutomatically(service: spy, defaults: defaults) }
+        )
+
+        XCTAssertEqual(atWrite, .statusUnknown)
+        XCTAssertEqual(spy.registerCalls, 0)
+        XCTAssertNil(defaults.object(forKey: LaunchAtLoginDefault.appliedKey))
+
+        // Not eligible or already applied stays a plain skip.
+        let ineligible = await LaunchAtLoginDefault.apply(
+            isEligibleInstall: false,
+            defaults: defaults,
+            readStatus: { spy.status },
+            registerAutomatically: { LaunchAtLoginDefault.registerAutomatically(service: spy, defaults: defaults) }
+        )
+        XCTAssertEqual(ineligible, .skipped)
+        LaunchAtLoginDefault.recordApplied(in: defaults)
+        let applied = await applyWithRealWrite(spy: spy, defaults: defaults)
+        XCTAssertEqual(applied, .skipped)
     }
 
     func testAFailedRegistrationIsTriedAgainOnTheNextLaunch() async throws {
@@ -283,13 +381,15 @@ final class LaunchAtLoginDefaultTests: XCTestCase {
     private func eligible(
         bundleIdentifier: String?? = .none,
         bundleURL: URL? = nil,
+        applicationFolders folders: [URL]? = nil,
         environment: [String: String] = [:],
         isLocalBuild: Bool = false
     ) -> Bool {
         LaunchAtLoginDefault.isEligibleInstall(
             bundleIdentifier: bundleIdentifier ?? release,
+            releaseBundleIdentifier: release,
             bundleURL: bundleURL ?? installed,
-            homeDirectory: home,
+            applicationFolders: folders ?? applicationFolders,
             environment: environment,
             isLocalBuild: isLocalBuild
         )

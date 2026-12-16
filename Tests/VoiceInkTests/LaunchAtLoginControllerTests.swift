@@ -159,6 +159,21 @@ final class LaunchAtLoginControllerTests: XCTestCase {
         XCTAssertFalse(controller.isEnabled)
     }
 
+    func testAnUnreadableMarkerIsReportedWithoutAnyReadOrWrite() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(Data([1]), forKey: LaunchAtLoginDefault.appliedKey)
+        let backend = ScriptedLaunchAtLoginBackend(item: LoginItemSpy(.notRegistered), defaults: defaults)
+        let controller = LaunchAtLoginController(backend: backend, defaults: defaults, isEligibleInstall: true, isTestHost: true)
+
+        let outcome = await controller.applyDefault()
+
+        XCTAssertEqual(outcome, .markerUnreadable)
+        XCTAssertEqual(backend.reads, 0)
+        XCTAssertEqual(backend.automaticWrites, 0)
+        XCTAssertEqual(backend.item.registerCalls, 0)
+        XCTAssertEqual(defaults.data(forKey: LaunchAtLoginDefault.appliedKey), Data([1]))
+    }
+
     private func makeLaunchedController(
         backend: ScriptedLaunchAtLoginBackend,
         defaults: UserDefaults
