@@ -23,6 +23,8 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "scripts/forit-mini-release.sh"
 MANIFEST = REPO / "forit/integration-tests/sources.json"
+# The plan program is sandboxed to json/sys and cannot read the manifest, so its
+# literal count is checked against the one declared in the manifest here.
 EXPECTED_TESTS = json.loads(MANIFEST.read_text())["expectedTestCount"]
 _ORIGINAL_POPEN = subprocess.Popen
 _ALLOWED_LAUNCH = None
@@ -197,8 +199,6 @@ class MiniReleaseContractTests(unittest.TestCase):
             directory.mkdir(parents=True, mode=0o700)
         self.adapter = self.scripts / ADAPTER.name
         self.adapter.write_bytes(self.source)
-        (self.root / "checkout/forit/integration-tests").mkdir(parents=True, mode=0o700)
-        (self.root / "checkout/forit/integration-tests/sources.json").write_bytes(MANIFEST.read_bytes())
         self.command_log = self.root / "commands.jsonl"
         # Even an erroneous gate bypass can reach only owned deny sentinels, never a real core.
         (self.scripts / "forit-release.sh").write_text(
