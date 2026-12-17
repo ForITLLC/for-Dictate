@@ -26,7 +26,7 @@ jobs:
           umask 022
           rail=$(mktemp -d "$RUNNER_TEMP/project-checks.XXXXXXXX")
           export PLAYWRIGHT_BROWSERS_PATH="$(mktemp -d "$RUNNER_TEMP/project-browsers.XXXXXXXX")"
-          for file in project_driver.py policy.json; do
+          for file in project_driver.py ci_pr_checks.py ci-npm-cache.py policy.json; do
             git show "$FORGEJO_SHA:.forit-build/runner/$file" > "$rail/$file"
           done
           python3 -I -B "$rail/project_driver.py"
