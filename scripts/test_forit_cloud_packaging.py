@@ -158,6 +158,10 @@ class Harness(unittest.TestCase):
         (root / "gate/lane").write_text("synthetic\n")
         collector = "forit-release-evidence.py"
         (scripts / collector).write_bytes((SCRIPTS / collector).read_bytes())
+        # The collector reads the expected test count from the source manifest, as in a real checkout.
+        manifest = Path("forit/integration-tests/sources.json")
+        (root / manifest.parent).mkdir(parents=True)
+        (root / manifest).write_bytes((SCRIPTS.parent / manifest).read_bytes())
         # Exercise the real entry up to the first host command.
         entry, marker, _ = (SCRIPTS / ADAPTER).read_text().partition("REPO_ROOT=")
         self.assertTrue(marker)
