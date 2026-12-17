@@ -89,15 +89,26 @@ final class TinycastHistoryExporter {
     }
 }
 
-private enum TinycastHistoryRefreshResult: Sendable { case published, unavailable, superseded }
+enum TinycastHistoryRefreshResult: Sendable { case published, unavailable, superseded }
 
-/// Constructed on a utility task so fetching/encoding/disk I/O never runs on the recording actor.
-@ModelActor
-private actor TinycastHistorySnapshotWorker {
+/// A plain actor, not `@ModelActor`, so fetching, encoding and disk I/O run on the cooperative
+/// pool. A `@ModelActor` method awaited from the main actor runs on the main thread, even when
+/// the actor was created on a utility task. There, each refresh after a saved transcription
+/// blocked the main thread for about 3.5 s on a long history and delayed the recording shortcut.
+actor TinycastHistorySnapshotWorker {
+    private let modelContainer: ModelContainer
+    /// Whether the last refresh ran on the main thread. Tests check that it never does.
+    private(set) var lastRefreshRanOnMainThread = false
+
+    init(modelContainer: ModelContainer) {
+        self.modelContainer = modelContainer
+    }
+
     /// Actor serialization waits for a synchronous refresh already doing disk I/O to finish.
     func waitForIdle() {}
 
     func refresh(baseDirectory: URL) -> TinycastHistoryRefreshResult {
+        lastRefreshRanOnMainThread = Thread.isMainThread
         let writer = TinycastHistorySnapshotWriter(baseDirectory: baseDirectory)
         do {
             // A new context sees committed edits/deletions from every saving context, rather
