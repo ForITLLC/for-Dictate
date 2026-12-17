@@ -1,0 +1,33 @@
+name: Dictate portable checks
+
+# This project's own pull request checks. Native Verify runs these steps on the
+# build pool for the exact head; neither Forgejo nor GitHub Actions runs this
+# folder. They are the portable checks only: no Xcode, Swift build, signing,
+# notarization, Mini or Apple service. The 219 native Swift checks stay on the
+# Mini route (scripts/forit-mini-release.sh BUILD --check-only).
+on:
+  pull_request:
+
+jobs:
+  portable:
+    runs-on: forit-linux
+    timeout-minutes: 30
+    steps:
+      - name: Shell syntax of the release scripts
+        run: |
+          for script in scripts/*.sh; do
+            bash -n "$script"
+            echo "syntax ok $script"
+          done
+      - name: Script test suites
+        run: |
+          # Every scripts/test_forit_*.py suite in the tree under test, including
+          # the Company terms UI check contract suite once it is present.
+          export TMPDIR=/tmp
+          suites=(scripts/test_forit_*.py)
+          test -f "${suites[0]}"
+          for suite in "${suites[@]}"; do
+            echo "== $suite"
+            python3 -B "$suite"
+          done
+          echo "${#suites[@]} suites passed"

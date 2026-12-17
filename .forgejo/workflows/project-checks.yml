@@ -1,0 +1,32 @@
+# Item 4663, IssueLog 5C155B42. The master design for PR checks is
+# ForIT/for-dev DESIGN.md §12, Phase 2, Forgejo code hosting (item 1156).
+# Project-owned PR verification only. Reviews and deployment remain separate.
+name: Project checks
+'on':
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: forit-linux
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run the trusted base plan on the merge result
+        run: |
+          set -eu
+          umask 022
+          rail=$(mktemp -d "$RUNNER_TEMP/project-checks.XXXXXXXX")
+          export PLAYWRIGHT_BROWSERS_PATH="$(mktemp -d "$RUNNER_TEMP/project-browsers.XXXXXXXX")"
+          for file in project_driver.py policy.json; do
+            git show "$FORGEJO_SHA:.forit-build/runner/$file" > "$rail/$file"
+          done
+          python3 -I -B "$rail/project_driver.py"
