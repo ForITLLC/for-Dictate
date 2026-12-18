@@ -89,7 +89,7 @@ print(json.dumps({
         "prints": ["status", "jobID", "productCommit", "packagingCommit", "inputSHA256"]
     },
     "outerOwner": "forit-build-submit apple",
-    "tests": 219, "receipt": "build/forit-release/release-evidence.log",
+    "tests": 220, "receipt": "build/forit-release/release-evidence.log",
     "executionRequires": "qualified source, Mini slot, signing keychain and private launcher input"
 }, indent=2))
 PY
