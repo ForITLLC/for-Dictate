@@ -1,10 +1,11 @@
 # Item 3942 (route of Connect 8459). Ordinary check for same-repository pull
-# requests to main. It runs Dictate's portable checks, the steps of
-# .forit-build/pr-checks/dictate-portable-checks.yml, on the merge of the PR
+# requests to main. It runs Dictate's portable checks on the merge of the PR
 # base into the PR head: the base's scripts and suites are still present, shell
 # syntax of the release scripts, and the script test suites, which use invented
 # fixtures only. Unprivileged: read-only contents, no secrets, no artifacts, no
 # signing, no deployment. The 219 native Swift checks stay on the Mini route.
+# Item 8616: these steps live only here; the shared planner's copy and its
+# runner files under .forit-build are gone.
 name: Project checks
 'on':
   pull_request:
