@@ -5,15 +5,23 @@
 # the whole of how a shipped build is made from this repository. The shared Apple launcher calls
 # scripts/forit-mini-release.sh in its existing whole-job slot and Common gate. GitHub Actions is retired.
 #
+# It runs once per phase, in the same checkout, with the same FORIT_DICTATE_RELEASE_WORK:
+#   prepare  creates the private staging directory, checks the public source, builds and verifies the app.
+#            It compiles and runs fresh code, so it refuses a visible keychain, notary key or private input.
+#   sign     runs inside the deliver call, after the supervisor installed the grant. It never compiles.
+#
 # Inputs (environment):
-#   FORIT_CODESIGN_IDENTITY  SHA-1 of the "Developer ID Application: ForIT Limited Liability Company" identity
-#   FORIT_CODESIGN_KEYCHAIN  existing keychain that holds it (already usable; never changed here)
+#   FORIT_DICTATE_RELEASE_PHASE  prepare or sign
+#   FORIT_DICTATE_RELEASE_WORK   build/.forit-distribution.<name>/payload in this checkout; the launcher picks the name
 #   FORIT_BUILD_NUMBER      explicit build number; never inferred from a shallow checkout or Actions run
 #   FORIT_GATE_RUN          existing Common run inherited from the shared launcher
+#   FORIT_XCODEBUILD         installed slot-aware xcodebuild wrapper (defaults to ~/bin/xcodebuild)
+# Sign phase only:
+#   FORIT_CODESIGN_IDENTITY  SHA-1 of the "Developer ID Application: ForIT Limited Liability Company" identity
+#   FORIT_CODESIGN_KEYCHAIN  existing keychain that holds it (already usable; never changed here)
 #   NOTARY_KEY               path to the App Store Connect API key (.p8) used by notarytool
 #   NOTARY_KEY_ID, NOTARY_ISSUER
 #   FORIT_SKIP_NOTARIZE=1    sign only (a local trial build; never shipped)
-#   FORIT_XCODEBUILD         installed slot-aware xcodebuild wrapper (defaults to ~/bin/xcodebuild)
 # Output: build/forit-release/ with ForIT-Dictate-<version>-<build>.dmg, its .sha256, notary receipts and
 # SOURCE.txt naming the public commit the build came from.
 set -euo pipefail
@@ -41,7 +49,6 @@ fail() { printf 'forit-release: %s\n' "$*" >&2; exit 1; }
 [[ -n $VERSION ]] || fail "forit/VERSION is empty"
 [[ $BUILD =~ ^[1-9][0-9]*$ ]] || fail "build number must be a positive integer"
 [[ ${FORIT_GATE_RUN:-} == /* && -f $FORIT_GATE_RUN/lane ]] || fail "an active inherited Common gate run is required"
-[[ -z $(git status --porcelain --untracked-files=all) ]] || fail "source is modified or has untracked files; a shipped build must match a commit"
 [[ -z ${FORIT_SOURCE_COMMIT:-} || $FORIT_SOURCE_COMMIT == "$COMMIT" ]] || fail "source commit does not match the staged checkout"
 
 # The outer launcher owns the existing slot and gate lifecycle. Use the installed wrapper;
@@ -51,39 +58,90 @@ FORIT_XCODEBUILD=${FORIT_XCODEBUILD:-"$HOME/bin/xcodebuild"}
 export FORIT_XCODEBUILD
 log "xcodebuild: $FORIT_XCODEBUILD"
 
-if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
-  for v in FORIT_CODESIGN_IDENTITY FORIT_CODESIGN_KEYCHAIN NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
-    [[ -n ${!v:-} ]] || fail "$v is not set"
-  done
-  [[ -f $NOTARY_KEY ]] || fail "NOTARY_KEY does not exist"
+PHASE=${FORIT_DICTATE_RELEASE_PHASE:-}
+[[ $PHASE == prepare || $PHASE == sign ]] || fail 'invalid release phase'
+if [[ $PHASE == prepare ]]; then
+  # This phase compiles and runs fresh code. It needs no signing identity, keychain or
+  # notary key and refuses to start where one, or the private delivery input, is visible.
+  [[ -z ${FORIT_CODESIGN_KEYCHAIN+x}${NOTARY_KEY+x} ]] || fail 'prepare refuses a visible signing keychain or notary key'
+  [[ -z ${FORIT_DICTATE_CAPABILITY_READY_FD+x}${FORIT_DICTATE_CAPABILITY_INPUT_FD+x}${FORIT_DICTATE_CAPABILITY_FINGERPRINT+x} ]] || fail 'prepare refuses the private delivery input'
+  # The launcher hashes the prepared app after this phase. No digest can exist yet.
+  [[ -z ${FORIT_DICTATE_INPUT_SHA256+x} ]] || fail 'prepare refuses FORIT_DICTATE_INPUT_SHA256'
 else
-  for v in FORIT_CODESIGN_IDENTITY FORIT_CODESIGN_KEYCHAIN; do
-    [[ -n ${!v:-} ]] || fail "$v is not set"
-  done
+  # The launcher's bindings for the prepared app. The supervisor verified the app against
+  # them before it asked for the grant; they go into the release evidence unchanged.
+  [[ ${FORIT_DICTATE_RELEASE_JOB_ID:-} =~ ^apple-for-Dictate-${COMMIT:0:12}-[0-9a-f]{12}$ ]] || fail 'the sign stage requires the launcher job of this commit in FORIT_DICTATE_RELEASE_JOB_ID'
+  [[ ${FORIT_DICTATE_PACKAGING_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] || fail 'the sign stage requires FORIT_DICTATE_PACKAGING_COMMIT'
+  [[ ${FORIT_DICTATE_INPUT_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || fail 'the sign stage requires the prepared app digest in FORIT_DICTATE_INPUT_SHA256'
+  if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
+    for v in FORIT_CODESIGN_IDENTITY FORIT_CODESIGN_KEYCHAIN NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+      [[ -n ${!v:-} ]] || fail "$v is not set"
+    done
+    [[ -f $NOTARY_KEY ]] || fail "NOTARY_KEY does not exist"
+  else
+    for v in FORIT_CODESIGN_IDENTITY FORIT_CODESIGN_KEYCHAIN; do
+      [[ -n ${!v:-} ]] || fail "$v is not set"
+    done
+  fi
+  security find-identity -v -p codesigning "$FORIT_CODESIGN_KEYCHAIN" | grep -q "$FORIT_CODESIGN_IDENTITY" \
+    || fail "identity $FORIT_CODESIGN_IDENTITY is not in $FORIT_CODESIGN_KEYCHAIN"
 fi
-security find-identity -v -p codesigning "$FORIT_CODESIGN_KEYCHAIN" | grep -q "$FORIT_CODESIGN_IDENTITY" \
-  || fail "identity $FORIT_CODESIGN_IDENTITY is not in $FORIT_CODESIGN_KEYCHAIN"
 
-# Keep the former workflow's GPL public-source check in the app-owned path,
-# including builds staged from the private mirror.
+# The launcher only chooses the staging name. Prepare creates the directory and its
+# payload, private, and never adopts an existing one. The sign stage uses what prepare left.
+WORK=${FORIT_DICTATE_RELEASE_WORK:?private release staging is required}
+[[ $WORK == "$REPO_ROOT/build/".forit-distribution.*/payload && ${WORK#"$REPO_ROOT/build/"} =~ ^\.forit-distribution\.[a-zA-Z0-9_-]+/payload$ ]] || fail 'invalid release staging directory'
+STAGING=${WORK%/*}
+STAGE="$WORK/image"
+DMG="$WORK/$BASENAME.dmg"
+APP="$STAGE/$APP_NAME.app"
+INFO="$APP/Contents/Info.plist"
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
+
+finish() {
+  local result=$?
+  trap - EXIT
+  # Only the sign stage knows the launcher's bindings; a failed prepare records the commit alone.
+  local bound=()
+  if [[ $PHASE == sign ]]; then
+    bound=(--job-id "$FORIT_DICTATE_RELEASE_JOB_ID" --packaging-commit "$FORIT_DICTATE_PACKAGING_COMMIT"
+           --input-sha256 "$FORIT_DICTATE_INPUT_SHA256")
+  fi
+  if ! /usr/bin/python3 scripts/forit-release-evidence.py --output "$OUT" --commit "$COMMIT" \
+      --build "$BUILD" --version "$VERSION" --exit-code "$result" ${bound[@]+"${bound[@]}"}; then
+    (( result != 0 )) || result=1
+  fi
+  # A failed prepare and every end of the sign stage remove the whole staging directory.
+  rm -rf "$STAGING"
+  if (( result != 0 )); then
+    rm -f "$OUT/$BASENAME.dmg" "$OUT/$BASENAME.dmg.sha256"
+  fi
+  exit "$result"
+}
+RESOLVED=VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+if [[ $PHASE == prepare ]]; then
+  [[ ! -L $REPO_ROOT/build ]] || fail 'release staging unavailable'
+  mkdir -p "$REPO_ROOT/build"
+  # mkdir without -p fails on anything that already has the name, so nothing is adopted.
+  mkdir -m 700 "$STAGING" 2>/dev/null || fail 'release staging already exists'
+  mkdir -m 700 "$WORK" || { rmdir "$STAGING"; fail 'release staging unavailable'; }
+else
+  [[ -d $WORK && ! -L $WORK && ! -L $STAGING ]] || fail 'release staging unavailable'
+fi
+trap finish EXIT
+if [[ $PHASE == prepare ]]; then
+changes=$(git status --porcelain --untracked-files=all)
+[[ -z $changes ]] || fail "source is modified or has untracked files; a shipped build must match a commit"
+# GPL public-source check. COMMIT is this checkout's HEAD: the product commit the
+# launcher admitted, never a commit of a private packaging repository. It must
+# already be readable on the public fork before anything is built for release.
 public_status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' \
   "https://api.github.com/repos/ForITLLC/for-Dictate/commits/$COMMIT")
 [[ $public_status == 200 ]] || fail "source commit is not available in the public fork (HTTP $public_status)"
 
 rm -rf "$OUT" "$DERIVED"
 mkdir -p "$OUT"
-STAGE=""
-finish() {
-  local result=$?
-  trap - EXIT
-  if ! /usr/bin/python3 scripts/forit-release-evidence.py --output "$OUT" --commit "$COMMIT" \
-      --build "$BUILD" --version "$VERSION" --exit-code "$result"; then
-    (( result != 0 )) || result=1
-  fi
-  [[ -z $STAGE ]] || rm -rf "$STAGE"
-  exit "$result"
-}
-trap finish EXIT
+mkdir "$STAGE"
 { "$FORIT_XCODEBUILD" -version; /usr/bin/xcrun --show-sdk-version; } > "$OUT/toolchain.log" 2>&1
 
 # Synthetic checks compile the actual new Foundation helpers without launching
@@ -121,6 +179,7 @@ PKG_ARGS=(
   -scheme VoiceInk
   -derivedDataPath "$DERIVED"
   -packageAuthorizationProvider netrc
+  -onlyUsePackageVersionsFromResolvedFile
 )
 
 log "Resolving Swift packages"
@@ -130,10 +189,19 @@ grep -E '^(build-slot |error:|.*: error:)' "$OUT/resolve.log" || true
 (( rc != 124 )) || exit 124
 (( rc == 0 )) || fail "package resolution failed ($rc; see resolve.log)"
 # Preserve genuine SDK resolution for release evidence; subsequent compilation must use it.
-RESOLVED=VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 [[ -f $RESOLVED ]] || fail "SDK resolver did not leave the canonical Package.resolved"
+# Xcode may rewrite format metadata. Never accept a change to a shipping pin.
+/usr/bin/python3 - "$RESOLVED" "$COMMIT" <<'PYCODE'
+import json, pathlib, subprocess, sys
+path, commit = sys.argv[1:]
+original = subprocess.check_output(["git", "show", commit + ":" + path])
+def pins(blob):
+    rows = json.loads(blob)["pins"]
+    return sorted(json.dumps(row, sort_keys=True) for row in rows)
+if pins(original) != pins(pathlib.Path(path).read_bytes()):
+    raise SystemExit("Package resolution changed shipping pins")
+PYCODE
 cp "$RESOLVED" "$OUT/Package.resolved"
-PKG_ARGS+=(-onlyUsePackageVersionsFromResolvedFile)
 
 # --- Build, unsigned: signing happens below, inside-out, with the job keychain named explicitly. ---
 log "Building $APP_NAME $VERSION ($BUILD) from $COMMIT"
@@ -158,11 +226,8 @@ grep -q '\*\* BUILD SUCCEEDED \*\*' "$OUT/xcodebuild.log" || fail "xcodebuild di
 
 BUILT_APP="$DERIVED/Build/Products/Release/VoiceInk.app"
 [[ -d $BUILT_APP ]] || fail "built app not found at $BUILT_APP"
-APP="$OUT/$APP_NAME.app"
 ditto "$BUILT_APP" "$APP"
 
-INFO="$APP/Contents/Info.plist"
-plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" ]] || fail "bundle id is $(plist CFBundleIdentifier), expected $BUNDLE_ID"
 # The open-at-login default applies only to a build that declares itself the release.
 [[ $(plist ForITLaunchAtLoginReleaseIdentifier) == "$BUNDLE_ID" ]] \
@@ -179,6 +244,21 @@ PY
 if /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$INFO" >/dev/null 2>&1; then
   fail "Info.plist still has a Sparkle feed (SUFeedURL)"
 fi
+
+# Only a successful prepare allows the deliver call to request the grant.
+# The staging directory stays for that call; the launcher removes it if it stops here.
+printf '%s\n%s\n' "$COMMIT" "$VERSION" > "$WORK/prepared"
+trap - EXIT
+exit 0
+fi
+
+[[ $PHASE == sign ]] || fail 'invalid release phase'
+[[ $(head -n 1 "$WORK/prepared" 2>/dev/null) == "$COMMIT" ]] || fail 'the prepared app is not from this commit'
+changes=$(git status --porcelain --untracked-files=all -- . ":(exclude)$RESOLVED")
+[[ -z $changes ]] || fail 'source changed during preparation'
+cmp -s "$RESOLVED" "$OUT/Package.resolved" || fail 'resolved pins changed after preparation'
+[[ -s "$APP/Contents/Resources/ForITCompanyDictionaryCapability.plist" ]] || fail 'missing dictionary resource'
+[[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" && $(plist CFBundleVersion) == "$BUILD" ]] || fail 'app changed between stages'
 
 # --- Sign every nested piece of code, deepest first, then the app. ---
 sign() {
@@ -219,13 +299,13 @@ codesign -d --entitlements - --xml "$APP" > "$OUT/entitlements.plist" 2>/dev/nul
 notarize() {
   local file=$1 tag=$2 json="$OUT/notary-$2.json"
   log "Notarizing $tag"
-  xcrun notarytool submit "$file" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
+  /usr/bin/xcrun notarytool submit "$file" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
     --wait --timeout 2h --output-format json > "$json" || true
   local status id
   status=$(/usr/bin/plutil -extract status raw -o - "$json" 2>/dev/null || true)
   id=$(/usr/bin/plutil -extract id raw -o - "$json" 2>/dev/null || true)
   if [[ $status != Accepted ]]; then
-    [[ -n $id ]] && xcrun notarytool log "$id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" \
+    [[ -n $id ]] && /usr/bin/xcrun notarytool log "$id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" \
       --issuer "$NOTARY_ISSUER" "$OUT/notary-$tag-log.json" || true
     fail "notarization of $tag ended '$status' (submission ${id:-none}); see notary-$tag-log.json"
   fi
@@ -233,9 +313,9 @@ notarize() {
 }
 
 if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
-  ditto -c -k --keepParent "$APP" "$OUT/app-for-notary.zip"
-  notarize "$OUT/app-for-notary.zip" app
-  rm -f "$OUT/app-for-notary.zip"
+  ditto -c -k --keepParent "$APP" "$WORK/app-for-notary.zip"
+  notarize "$WORK/app-for-notary.zip" app
+  rm -f "$WORK/app-for-notary.zip"
   xcrun stapler staple "$APP" > "$OUT/stapler-app.log" 2>&1
   xcrun stapler validate "$APP" >> "$OUT/stapler-app.log" 2>&1
   spctl -a -t execute -vv "$APP" 2>&1 | tee "$OUT/spctl-app.txt"
@@ -243,11 +323,8 @@ fi
 
 # --- DMG ---
 log "Packaging $BASENAME.dmg"
-STAGE=$(mktemp -d "$OUT/dmg-stage.XXXXXX")
-ditto "$APP" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
 cp LICENSE "$STAGE/LICENSE (GPLv3).txt"
-DMG="$OUT/$BASENAME.dmg"
 hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
 codesign --force --timestamp --keychain "$FORIT_CODESIGN_KEYCHAIN" --sign "$FORIT_CODESIGN_IDENTITY" "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
@@ -257,6 +334,7 @@ if [[ ${FORIT_SKIP_NOTARIZE:-0} != 1 ]]; then
   xcrun stapler validate "$DMG" >> "$OUT/stapler-dmg.log" 2>&1
   spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1 | tee "$OUT/spctl-dmg.txt"
 fi
+mv "$DMG" "$OUT/$BASENAME.dmg"
 (cd "$OUT" && shasum -a 256 "$BASENAME.dmg" > "$BASENAME.dmg.sha256")
 
 cat > "$OUT/SOURCE.txt" <<EOF
@@ -267,5 +345,4 @@ License: GNU General Public License v3.0 (LICENSE). ForIT Dictate is ForIT's bui
 Prakash Joshi Pax (https://github.com/Beingpax/VoiceInk). The complete source for this build, including this
 script, is at the commit above.
 EOF
-rm -rf "$APP"
-log "Done: $DMG"
+log "Done: $OUT/$BASENAME.dmg"

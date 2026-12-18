@@ -41,7 +41,7 @@ extension Transcription {
         return value.isValidEmoji ? .emoji(value) : .symbol(value)
     }
 
-    private var enhancedHistoryText: String? {
+    var enhancedHistoryText: String? {
         HistorySuccessPolicy.validatedEnhancedText(enhancedText)
     }
 }

@@ -4,6 +4,8 @@ struct TranscriptionRequestContext {
     let language: String?
     let prompt: String?
     var vocabulary: RecordingVocabulary? = nil
+    /// The mode's Zoom Polishing choice. Read by the Zoom Scribe batch and streaming paths only.
+    var zoomTextPolishingEnabled: Bool = false
 
     /// The Whisper prompt with a bounded vocabulary hint after the person's own prompt.
     var whisperPrompt: String? {
@@ -27,7 +29,9 @@ struct TranscriptionRequestContext {
 
     func scoped(to model: any TranscriptionModel) -> TranscriptionRequestContext {
         guard model.provider == .whisper else {
-            return TranscriptionRequestContext(language: language, prompt: nil, vocabulary: vocabulary)
+            return TranscriptionRequestContext(
+                language: language, prompt: nil, vocabulary: vocabulary,
+                zoomTextPolishingEnabled: zoomTextPolishingEnabled)
         }
 
         return self

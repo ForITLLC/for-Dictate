@@ -64,7 +64,7 @@ class TranscriptionPipeline {
         outputConfiguration: @escaping () -> OutputRuntimeConfiguration,
         sendAfterPaste: Bool = false,
         onStateChange: @escaping (RecordingState) -> Void,
-        shouldCancel: () -> Bool,
+        shouldCancel: @escaping @Sendable () -> Bool,
         onCancel: @escaping () async -> Void,
         onDismiss: @escaping () async -> Void,
         assistant: AssistantHooks = .inactive
@@ -75,6 +75,8 @@ class TranscriptionPipeline {
         }
         let model = transcriptionConfiguration.model
         var finalText: String?
+        var enhancement: EnhancementResponse?
+        var outputVocabulary = RecordingVocabulary()
         var responseError: String?
         var outputForDelivery: OutputRuntimeConfiguration?
         var responseConfig: EnhancementRuntimeConfiguration?
@@ -95,9 +97,11 @@ class TranscriptionPipeline {
                 duration: canceledDuration,
                 modelName: transcription.transcriptionModelName ?? model.displayName
             )
+            SessionMetricRecorder.recordOutcome(of: transcription, in: modelContext)
 
             do {
                 try modelContext.save()
+                DashboardStatsCache.statsDidChange()
             } catch {
                 logger.error("Failed to save canceled transcription: \(error, privacy: .public)")
             }
@@ -122,7 +126,7 @@ class TranscriptionPipeline {
             transcription.duration = silentDuration
             transcription.transcriptionStatus = TranscriptionStatus.silentInput.rawValue
             DictateLocalDiagnostics.shared.recordSilentInput()
-            saveTranscriptionAndPostCompletion()
+            saveTranscriptionAndPostCompletion(targetApp: nil)
             logger.notice("Recording outcome=silent_input durationMs=\(Int(silentDuration * 1000), privacy: .public)")
             await onDismiss()
             NotificationManager.shared.showNotification(title: title, type: .warning)
@@ -143,6 +147,8 @@ class TranscriptionPipeline {
                 )
             }
             let vocabulary = vocabularyPreparation.finish()
+            let modelOutput = text
+            outputVocabulary = vocabulary
             text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
 
@@ -159,7 +165,7 @@ class TranscriptionPipeline {
                 text = processedText
             }
 
-            text = try await vocabulary.correctTranscription(text)
+            text = try await vocabulary.correctPersonalTranscription(text)
             if shouldCancel() {
                 await finishCanceledTranscription()
                 return
@@ -183,6 +189,7 @@ class TranscriptionPipeline {
             let actualDuration = await AudioFileMetadata.duration(for: audioURL)
 
             transcription.text = cleanedText
+            transcription.rawText = Transcription.storedRawText(modelOutput, processedText: cleanedText)
             transcription.duration = actualDuration
             transcription.transcriptionModelName = model.displayName
             transcription.transcriptionDuration = transcriptionDuration
@@ -252,15 +259,13 @@ class TranscriptionPipeline {
                             textForAI,
                             configuration: resolvedEnhancementConfiguration,
                             contextSnapshot: contextSnapshot,
-                            vocabulary: vocabulary
+                            vocabulary: resolvedOutputConfiguration.outputMode == .customCommand
+                                ? vocabulary.customCommandVocabulary : vocabulary
                         )
-                        transcription.enhancedText = enhancementResult.text
+                        enhancement = enhancementResult.response
                         transcription.promptName =
                             enhancementResult.promptName ?? resolvedEnhancementConfiguration.prompt?.title
                         transcription.enhancementDuration = enhancementResult.duration
-                        transcription.aiRequestSystemMessage = enhancementResult.systemMessage
-                        transcription.aiRequestUserMessage = enhancementResult.userMessage
-                        finalText = enhancementResult.text
                     } catch {
                         let errorDescription = EnhancementFailureFormatter.description(for: error)
                         let failureMessage = EnhancementFailureFormatter.message(description: errorDescription)
@@ -298,10 +303,11 @@ class TranscriptionPipeline {
             }
 
             transcription.text = String(format: String(localized: "Transcription Failed: %@"), errorDescription)
+            transcription.rawText = nil
             transcription.transcriptionStatus = TranscriptionStatus.failed.rawValue
         }
 
-        func saveTranscriptionAndPostCompletion() {
+        func saveTranscriptionAndPostCompletion(targetApp: SessionMetricRecorder.TargetApp?) {
             var didInsertSessionMetric = false
 
             if transcription.transcriptionStatus == TranscriptionStatus.completed.rawValue {
@@ -309,17 +315,21 @@ class TranscriptionPipeline {
                     didInsertSessionMetric = try SessionMetricRecorder.recordRecorderSession(
                         transcription: transcription,
                         model: model,
-                        in: modelContext
+                        in: modelContext,
+                        targetApp: targetApp
                     )
                 } catch {
                     logger.error("Failed to record session metric: \(error, privacy: .public)")
                 }
+            } else {
+                SessionMetricRecorder.recordOutcome(of: transcription, in: modelContext)
             }
 
             do {
                 try modelContext.save()
-                if didInsertSessionMetric {
-                    NotificationCenter.default.post(name: .sessionMetricsDidChange, object: nil)
+                // Failed saves change the failure counts even without a session metric.
+                if didInsertSessionMetric || transcription.transcriptionStatus != TranscriptionStatus.completed.rawValue {
+                    DashboardStatsCache.statsDidChange()
                 }
                 NotificationCenter.default.post(name: .transcriptionCompleted, object: transcription)
             } catch {
@@ -332,10 +342,12 @@ class TranscriptionPipeline {
             return
         }
 
-        await delivery.deliver(
+        let completion = await delivery.deliver(
             TranscriptionDelivery.Request(
                 transcription: transcription,
                 text: finalText,
+                enhancement: enhancement,
+                vocabulary: outputVocabulary,
                 output: outputForDelivery ?? outputConfiguration(),
                 responseConfig: responseConfig,
                 responseError: responseError,
@@ -345,13 +357,28 @@ class TranscriptionPipeline {
             actions: TranscriptionDelivery.Actions(
                 setState: onStateChange,
                 dismiss: onDismiss,
+                shouldCancel: shouldCancel,
                 sendFollowUp: assistant.sendFollowUp,
                 showResponse: assistant.showResponse,
                 failResponse: assistant.failResponse
             )
         )
 
-        saveTranscriptionAndPostCompletion()
+        let targetApp: SessionMetricRecorder.TargetApp?
+        switch completion {
+        case .finished(let app):
+            targetApp = app
+        case .canceledBeforeDelivery:
+            await finishCanceledTranscription()
+            return
+        }
+        if transcription.transcriptionStatus == TranscriptionStatus.completed.rawValue {
+            transcription.text = outputVocabulary.finalizeCompanySpelling(transcription.text)
+            if let enhancement {
+                transcription.recordEnhancement(enhancement, correcting: outputVocabulary.finalizeCompanySpelling)
+            }
+        }
+        saveTranscriptionAndPostCompletion(targetApp: targetApp)
     }
 
     private func metadata(for mode: ModeConfig?) -> (name: String?, emoji: String?) {

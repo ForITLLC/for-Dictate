@@ -4,7 +4,7 @@
   "publicSourceRepository": "ForITLLC/for-Dictate",
   "proposedSharedManifestEntry": {
     "owner": "for-Dictate",
-    "repo": "for-Dictate-build",
+    "repo": "for-Dictate",
     "cwd": ".",
     "platforms": {
       "macos": {
@@ -13,10 +13,32 @@
       }
     }
   },
-  "requiredInheritedEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN"],
+  "requiredInheritedEnvironment": ["FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
+  "releasePhases": ["prepare", "deliver"],
+  "phaseEnvironment": {
+    "prepare": {
+      "required": ["FORIT_DICTATE_RELEASE_PHASE", "FORIT_DICTATE_RELEASE_WORK", "FORIT_GATE_RUN"],
+      "refused": ["FORIT_CODESIGN_KEYCHAIN", "NOTARY_KEY", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT", "FORIT_DICTATE_INPUT_SHA256"]
+    },
+    "deliver": {
+      "required": ["FORIT_DICTATE_RELEASE_PHASE", "FORIT_DICTATE_RELEASE_WORK", "FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", "FORIT_CODESIGN_KEYCHAIN", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT", "FORIT_DICTATE_RELEASE_JOB_ID", "FORIT_DICTATE_PACKAGING_COMMIT", "FORIT_DICTATE_INPUT_SHA256"]
+    }
+  },
+  "preparedProof": {
+    "after": "prepare", "before": "deliver",
+    "command": ["/usr/bin/python3", "-I", "-B", "scripts/forit-package-dictionary-capability.py", "--verify-prepared", "{build}"],
+    "required": ["FORIT_DICTATE_RELEASE_WORK", "FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN", "FORIT_DICTATE_RELEASE_JOB_ID", "FORIT_DICTATE_PACKAGING_COMMIT", "FORIT_DICTATE_INPUT_SHA256"],
+    "refused": ["FORIT_DICTATE_RELEASE_PHASE", "FORIT_CODESIGN_KEYCHAIN", "NOTARY_KEY", "FORIT_DICTATE_CAPABILITY_READY_FD", "FORIT_DICTATE_CAPABILITY_INPUT_FD", "FORIT_DICTATE_CAPABILITY_FINGERPRINT"],
+    "prints": ["status", "jobID", "productCommit", "packagingCommit", "inputSHA256"]
+  },
+  "replayBuilder": {
+    "command": ["/bin/bash", "scripts/forit-build-replay.sh", "{output}"],
+    "environment": ["FORIT_SOURCE_COMMIT", "FORIT_REPLAY_ANCHORS"],
+    "output": "DictateReplay"
+  },
   "existingSlot": "/Users/Shared/ci-runner/ci-runner-job-slot.sh",
   "existingGate": "/Users/Shared/forit-gate/mini-gate.sh",
-  "nativeTests": 82,
+  "nativeTests": 219,
   "nativeTestsExecutedDuringPreparation": 0,
   "channel": "Developer ID notarized DMG; --upload is rejected",
   "receipt": "build/forit-release/release-evidence.log",

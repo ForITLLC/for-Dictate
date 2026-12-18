@@ -10,6 +10,19 @@ final class SharedVocabularyService: ObservableObject {
     @Published private(set) var preferences = SharedVocabularyPreferences()
     @Published private(set) var warning: String?
     @Published private(set) var omittedCount = 0
+    @Published private var publishedCompanyCoverage = CompanyVocabularyCoverage.none
+
+    /// Resolver coverage only. A provider can apply an additional hint budget or
+    /// ignore the hints entirely; these counts do not establish engine use.
+    @Published private var publishedCompanySources: Set<String> = []
+    func includesCompanySpelling(_ canonical: String) -> Bool {
+        let current = cache.snapshot
+        return current.permitsCompanyCorrection(at: Date())
+            && current.includedCompanySources.contains(SharedVocabularyResolver.key(canonical))
+    }
+    var companyCoverage: CompanyVocabularyCoverage { cache.snapshot.companyCoverage }
+    var companyActiveTermCount: Int { companyCoverage.activeTermCount }
+    var companyUnsupportedTermCount: Int { companyCoverage.unsupportedTermCount }
 
     private let files: SharedVocabularyFiles
     private let cache: SharedVocabularyCache
@@ -17,7 +30,10 @@ final class SharedVocabularyService: ObservableObject {
     private var saveObserver: NSObjectProtocol?
     private var configurationID = UUID()
     private var personalWords: [String] = []
+    private var replacementLiterals: [String]? = []
     private var preferencesWarning: String?
+    private var companyProjection: CompanyVocabularyProjection?
+    private var distributionVersion: String?
 
     init(files: SharedVocabularyFiles = .standard, cache: SharedVocabularyCache = .shared) {
         self.files = files
@@ -25,6 +41,7 @@ final class SharedVocabularyService: ObservableObject {
     }
 
     deinit {
+        companyProjection?.lease.invalidate()
         if let saveObserver { NotificationCenter.default.removeObserver(saveObserver) }
     }
 
@@ -35,6 +52,7 @@ final class SharedVocabularyService: ObservableObject {
         guard modelContext !== context else { return }
         if let saveObserver { NotificationCenter.default.removeObserver(saveObserver) }
         modelContext = context
+        refreshReplacementLiterals(from: context)
         let configurationID = UUID()
         self.configurationID = configurationID
         let containerID = ObjectIdentifier(context.container)
@@ -52,6 +70,7 @@ final class SharedVocabularyService: ObservableObject {
                     let context = self.modelContext,
                     ObjectIdentifier(context.container) == containerID
                 else { return }
+                self.refreshReplacementLiterals(from: context)
                 self.refreshPersonalWords(from: context)
             }
         }
@@ -59,6 +78,21 @@ final class SharedVocabularyService: ObservableObject {
         // fall between initial snapshot construction and observer installation.
         loadFiles()
         refreshPersonalWords(from: context)
+    }
+
+    /// Rebuild on configuration and model saves, outside the recording callback.
+    private func refreshReplacementLiterals(from context: ModelContext) {
+        guard context.container.schema.entities.contains(where: { $0.name == "WordReplacement" }) else {
+            replacementLiterals = []
+            return
+        }
+        let committed = ModelContext(context.container)
+        do {
+            let records = try committed.fetch(FetchDescriptor<WordReplacement>())
+            replacementLiterals = records.flatMap { WordReplacementVariants.parse($0.originalText) + [$0.replacementText] }
+        } catch {
+            replacementLiterals = nil
+        }
     }
 
     func refreshPersonalWords(from context: ModelContext) {
@@ -128,17 +162,48 @@ final class SharedVocabularyService: ObservableObject {
         try SharedVocabularyFiles.encode(catalog.validated())
     }
 
+    /// Called only by the company client's qualified publication seam. This is
+    /// an in-memory recognition projection, never an import into user stores.
+    /// Missing/invalid expiry excludes the company source rather than granting
+    /// an unbounded lifetime. Clearing it immediately restores local-only hints.
+    func setCompanySnapshot(_ snapshot: CompanyDictionarySnapshot?, validUntil: Date?) {
+        // Revoke first, including when the replacement has identical bytes or
+        // changes only account/session binding outside this projection. Every
+        // captured snapshot shares the old lease and now reads its local fallback.
+        distributionVersion = nil
+        companyProjection?.lease.invalidate()
+        companyProjection = CompanyVocabularyProjection(snapshot: snapshot, validUntil: validUntil)
+        publishSnapshot()
+    }
+
+    /// A successful revalidation of identical Support content extends eligibility for new recordings.
+    /// Previously captured recordings keep their original deadline and share withdrawal of the version.
+    func setDistributionSnapshot(_ snapshot: SupportDictionaryPublication?, validity: PublicationValidity?) {
+        let lease: CompanyVocabularyLease
+        if let snapshot, let validity, validity.validUntil.timeIntervalSinceReferenceDate.isFinite,
+           let current = companyProjection?.lease, distributionVersion == snapshot.version {
+            lease = current
+        } else {
+            companyProjection?.lease.invalidate()
+            lease = .init()
+        }
+        distributionVersion = snapshot?.version
+        companyProjection = CompanyVocabularyProjection(publication: snapshot, validUntil: validity?.validUntil,
+                                                         lease: lease, validity: validity)
+        publishSnapshot()
+    }
+
     func setSuppressed(_ suppressed: Bool, term: String) throws {
         var next = preferences
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         next.suppressed.removeAll { $0 == key }
         if suppressed { next.suppressed.append(key) }
         try savePreferences(next)
     }
 
     func setOverride(source: String, spelling: String) throws {
-        let key = SharedVocabularyResolver.key(source)
-        guard catalog.terms.contains(where: { SharedVocabularyResolver.key($0) == key }) else {
+        let key = SharedVocabularyResolver.storageKey(source)
+        guard catalog.terms.contains(where: { SharedVocabularyResolver.storageKey($0) == key }) else {
             throw SharedVocabularyError.unknownSharedTerm
         }
         var next = preferences
@@ -149,7 +214,7 @@ final class SharedVocabularyService: ObservableObject {
 
     func resetPersonalChoice(for term: String) throws {
         var next = preferences
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         next.suppressed.removeAll { $0 == key }
         next.overrides.removeValue(forKey: key)
         try savePreferences(next)
@@ -192,9 +257,13 @@ final class SharedVocabularyService: ObservableObject {
 
     private func publishSnapshot() {
         let snapshot = SharedVocabularyResolver.resolve(
-            catalog: catalog, preferences: preferences, personalWords: personalWords
+            catalog: catalog, preferences: preferences, personalWords: personalWords,
+            company: replacementLiterals == nil ? nil : companyProjection, replacementLiterals: replacementLiterals ?? []
         )
         if cache.snapshot != snapshot { cache.replace(with: snapshot) }
         if omittedCount != snapshot.omittedCount { omittedCount = snapshot.omittedCount }
+        if publishedCompanySources != snapshot.includedCompanySources { publishedCompanySources = snapshot.includedCompanySources }
+        let coverage = snapshot.companyCoverage
+        if publishedCompanyCoverage != coverage { publishedCompanyCoverage = coverage }
     }
 }

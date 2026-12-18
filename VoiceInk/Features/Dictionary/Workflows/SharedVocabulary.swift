@@ -28,16 +28,16 @@ struct SharedVocabularyCatalog: Codable, Equatable, Sendable {
         var seen = Set<String>()
         let normalized = try terms.map { try SharedVocabularyResolver.validatedTerm($0) }
             .sorted()
-            .filter { seen.insert(SharedVocabularyResolver.key($0)).inserted }
-            .sorted { SharedVocabularyResolver.key($0) < SharedVocabularyResolver.key($1) }
+            .filter { seen.insert(SharedVocabularyResolver.storageKey($0)).inserted }
+            .sorted { SharedVocabularyResolver.storageKey($0) < SharedVocabularyResolver.storageKey($1) }
         return Self(revision: revision, terms: normalized)
     }
 
     func addingTerm(_ input: String) throws -> Self {
         let current = try validated()
         let term = try SharedVocabularyResolver.validatedTerm(input)
-        let key = SharedVocabularyResolver.key(term)
-        guard !current.terms.contains(where: { SharedVocabularyResolver.key($0) == key }) else {
+        let key = SharedVocabularyResolver.storageKey(term)
+        guard !current.terms.contains(where: { SharedVocabularyResolver.storageKey($0) == key }) else {
             throw SharedVocabularyError.duplicateSharedTerm
         }
         guard current.revision < Int.max else { throw SharedVocabularyError.revisionExhausted }
@@ -59,10 +59,10 @@ struct SharedVocabularyPreferences: Codable, Equatable, Sendable {
         else { throw SharedVocabularyError.limitExceeded }
         var result = Self()
         result.suppressed = try Array(Set(suppressed.map {
-            SharedVocabularyResolver.key(try SharedVocabularyResolver.validatedTerm($0))
+            SharedVocabularyResolver.storageKey(try SharedVocabularyResolver.validatedTerm($0))
         })).sorted()
         for source in overrides.keys.sorted() {
-            let key = SharedVocabularyResolver.key(try SharedVocabularyResolver.validatedTerm(source))
+            let key = SharedVocabularyResolver.storageKey(try SharedVocabularyResolver.validatedTerm(source))
             guard result.overrides[key] == nil else { throw SharedVocabularyError.conflictingOverride }
             result.overrides[key] = try SharedVocabularyResolver.validatedTerm(overrides[source]!)
         }
@@ -81,17 +81,164 @@ enum SharedVocabularyLimits {
     static let whisperHintBytes = 768
 }
 
+/// One publication's revocable eligibility, shared by its captured snapshots.
+/// The sole mutable value is guarded by this lock; no file, actor hop or network
+/// work occurs when a decoder checks it. Equality is publication identity, not
+/// the changing valid flag, so snapshot equality remains stable and reflexive.
+final class CompanyVocabularyLease: Equatable, @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+
+    var isValid: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return valid
+    }
+
+    func invalidate() {
+        lock.lock()
+        defer { lock.unlock() }
+        valid = false
+    }
+
+    static func == (lhs: CompanyVocabularyLease, rhs: CompanyVocabularyLease) -> Bool { lhs === rhs }
+}
+
+/// Counts in this app's resolved hint list, not engine consumption or accuracy.
+/// Eligible candidates have survived spelling validation, existing user choices
+/// and source/output collisions; included candidates also survived the resolved
+/// count/byte budget. Whisper applies its own smaller budget afterwards.
+struct CompanyVocabularyCoverage: Equatable, Sendable {
+    let activeTermCount: Int
+    let unsupportedTermCount: Int
+    let eligibleTermCount: Int
+    let includedTermCount: Int
+
+    static let none = Self(activeTermCount: 0, unsupportedTermCount: 0, eligibleTermCount: 0, includedTermCount: 0)
+    /// All active terms absent from the resolved company-derived hint tier,
+    /// including unsupported text, choices/collisions and budget exclusion.
+    var omittedTermCount: Int { activeTermCount - includedTermCount }
+    var budgetOmittedTermCount: Int { eligibleTermCount - includedTermCount }
+    var choiceOrCollisionExcludedTermCount: Int { activeTermCount - unsupportedTermCount - eligibleTermCount }
+}
+
+/// A recording keeps the remaining offline allowance at publication, including
+/// time spent asleep. A wall clock rollback cannot renew or extend it.
+struct PublicationValidity: Equatable, Sendable {
+    static let lifetime: TimeInterval = 24 * 60 * 60
+    let checkedAt: Date
+    let validUntil: Date
+    let deadline: ContinuousClock.Instant
+    private let eligibility = CompanyVocabularyLease()
+
+    init(checkedAt: Date, now: Date, elapsed: TimeInterval = 0, instant: ContinuousClock.Instant = ContinuousClock().now) {
+        self.checkedAt = checkedAt
+        validUntil = checkedAt.addingTimeInterval(Self.lifetime)
+        let remaining = max(0, min(Self.lifetime - elapsed, validUntil.timeIntervalSince(now)))
+        deadline = instant.advanced(by: .seconds(remaining))
+    }
+
+    func permits(_ date: Date, instant: ContinuousClock.Instant = ContinuousClock().now) -> Bool {
+        guard date >= checkedAt, date < validUntil, instant < deadline else {
+            eligibility.invalidate()
+            return false
+        }
+        return eligibility.isValid
+    }
+}
+
 struct ResolvedVocabularySnapshot: Equatable, Sendable {
     let revision: Int
-    /// Personal entries first, then shared entries, each in deterministic order.
-    let words: [String]
-    let omittedCount: Int
+    private let resolvedWords: [String]
+    private let resolvedOmittedCount: Int
+    private let companyValidUntil: Date?
+    private let validity: PublicationValidity?
+    private let wordsWithoutCompany: [String]?
+    private let omittedWithoutCompany: Int?
+    private let companyLease: CompanyVocabularyLease?
+    private let resolvedCompanyRules: CompanySpellingRules
+    let includedCompanySources: Set<String>
+    private let resolvedCompanyCoverage: CompanyVocabularyCoverage
+
+    init(
+        revision: Int, words: [String], omittedCount: Int,
+        companyValidUntil: Date? = nil, wordsWithoutCompany: [String]? = nil,
+        omittedWithoutCompany: Int? = nil, companyLease: CompanyVocabularyLease? = nil,
+        validity: PublicationValidity? = nil,
+        companyCoverage: CompanyVocabularyCoverage = .none, companyRules: CompanySpellingRules = .init(),
+        includedCompanySources: Set<String> = []
+    ) {
+        self.revision = revision
+        resolvedWords = words
+        resolvedOmittedCount = omittedCount
+        self.companyValidUntil = companyValidUntil
+        self.validity = validity
+        self.wordsWithoutCompany = wordsWithoutCompany
+        self.omittedWithoutCompany = omittedWithoutCompany
+        self.companyLease = companyValidUntil == nil ? nil : (companyLease ?? CompanyVocabularyLease())
+        self.includedCompanySources = includedCompanySources
+        resolvedCompanyRules = companyRules
+        resolvedCompanyCoverage = companyCoverage
+    }
+
+    /// A previously captured request loses company hints at expiry or publication
+    /// invalidation. The fallback was resolved when published, never on a decoder
+    /// thread. Already materialized arrays/strings/provider payloads are separate
+    /// copies and cannot be retroactively erased by invalidating this lease.
+    var words: [String] {
+        guard companyValidUntil != nil else { return resolvedWords }
+        return words(at: Date())
+    }
+    var omittedCount: Int {
+        guard companyValidUntil != nil else { return resolvedOmittedCount }
+        return omittedCount(at: Date())
+    }
+    var companyCoverage: CompanyVocabularyCoverage {
+        guard companyValidUntil != nil else { return .none }
+        return companyCoverage(at: Date())
+    }
+
+    /// The original personal and local catalog, resolved independently of the signed-in account.
+    var providerWords: [String] {
+        guard companyValidUntil != nil else { return resolvedWords }
+        return wordsWithoutCompany ?? []
+    }
+
+    func permitsCompanyCorrection(at date: Date) -> Bool {
+        // Consult the recording's own window even at the upper bound. Once an
+        // expiry is observed, moving the wall clock back must not revive it.
+        guard validity?.permits(date) != false, let companyValidUntil else { return false }
+        return companyValidUntil.timeIntervalSinceReferenceDate.isFinite
+            && date < companyValidUntil && companyLease?.isValid == true
+    }
+
+    func companyRules(at date: Date) -> CompanySpellingRules {
+        guard permitsCompanyCorrection(at: date) else { return .init() }
+        return resolvedCompanyRules
+    }
+
+    func words(at date: Date) -> [String] {
+        guard companyValidUntil != nil else { return resolvedWords }
+        guard permitsCompanyCorrection(at: date) else { return wordsWithoutCompany ?? [] }
+        return resolvedWords
+    }
+
+    func omittedCount(at date: Date) -> Int {
+        guard companyValidUntil != nil else { return resolvedOmittedCount }
+        guard permitsCompanyCorrection(at: date) else { return omittedWithoutCompany ?? 0 }
+        return resolvedOmittedCount
+    }
+
+    func companyCoverage(at date: Date) -> CompanyVocabularyCoverage {
+        guard permitsCompanyCorrection(at: date) else { return .none }
+        return resolvedCompanyCoverage
+    }
 
     func whisperPrompt(preserving original: String?) -> String? {
         let prefix = "Important vocabulary: "
         var selected: [String] = []
         var bytes = prefix.utf8.count
-        for word in words {
+        for word in providerWords {
             let cost = word.utf8.count + (selected.isEmpty ? 0 : 2)
             guard selected.count < SharedVocabularyLimits.whisperTerms,
                 bytes + cost <= SharedVocabularyLimits.whisperHintBytes
@@ -107,9 +254,77 @@ struct ResolvedVocabularySnapshot: Equatable, Sendable {
     }
 }
 
+extension SupportDictionaryPublication.Term {
+    var supportsLocalSpelling: Bool { (try? SharedVocabularyResolver.validatedTerm(canonicalSpelling)) != nil }
+}
+
+/// Bounded correction spellings and their spoken forms. Rich dictionary metadata stays with the client.
+struct CompanyVocabularyProjection: Equatable, Sendable {
+    struct Term: Equatable, Sendable {
+        let id: String
+        let spelling: String
+        let aliases: [String]
+        let observedAliases: Set<String>
+        let kind: CompanyDictionarySnapshot.Term.Kind?
+
+        init?(id: String, canonical: String, spoken: [String], observed: [String], kind: CompanyDictionarySnapshot.Term.Kind?) {
+            guard let spelling = try? SharedVocabularyResolver.validatedTerm(canonical) else { return nil }
+            self.id = id
+            self.spelling = spelling
+            self.aliases = spoken.compactMap { try? SharedVocabularyResolver.validatedTerm($0) }
+            self.observedAliases = Set(observed.compactMap { try? SharedVocabularyResolver.validatedTerm($0) })
+            self.kind = kind
+        }
+    }
+
+    let terms: [Term]
+    let validUntil: Date
+    let activeTermCount: Int
+    let unsupportedTermCount: Int
+    let lease: CompanyVocabularyLease
+    let validity: PublicationValidity?
+
+    init?(snapshot: CompanyDictionarySnapshot?, validUntil: Date?, lease: CompanyVocabularyLease = .init()) {
+        guard let snapshot, let validUntil,
+            validUntil.timeIntervalSinceReferenceDate.isFinite
+        else { return nil }
+        let active = snapshot.terms.filter(\.isActive)
+        terms = active.compactMap {
+            Term(id: $0.id, canonical: $0.canonicalSpelling, spoken: $0.spokenForms,
+                 observed: $0.observedSpokenForms, kind: $0.kind)
+        }
+        self.validUntil = validUntil
+        self.lease = lease
+        self.validity = nil
+        activeTermCount = active.count
+        unsupportedTermCount = active.count - terms.count
+    }
+
+    init?(publication: SupportDictionaryPublication?, validUntil: Date?, lease: CompanyVocabularyLease = .init(),
+          validity: PublicationValidity? = nil) {
+        guard let publication, let validUntil, validUntil.timeIntervalSinceReferenceDate.isFinite else { return nil }
+        terms = publication.terms.compactMap {
+            Term(id: $0.id, canonical: $0.canonicalSpelling, spoken: $0.spokenForms,
+                 observed: $0.observedSpokenForms, kind: nil)
+        }
+        self.validUntil = validUntil
+        self.lease = lease
+        self.validity = validity
+        activeTermCount = publication.total
+        unsupportedTermCount = activeTermCount - terms.count
+    }
+
+}
+
 enum SharedVocabularyResolver {
-    static func key(_ value: String) -> String {
+    /// Preserve the shipping catalog and preference identities on disk.
+    static func storageKey(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX"))
+    }
+
+    static func key(_ value: String) -> String {
+        value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             .precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX"))
     }
 
@@ -124,24 +339,161 @@ enum SharedVocabularyResolver {
     static func resolve(
         catalog: SharedVocabularyCatalog,
         preferences: SharedVocabularyPreferences,
-        personalWords: [String]
+        personalWords: [String],
+        companySnapshot: CompanyDictionarySnapshot? = nil,
+        companyValidUntil: Date? = nil
+    ) -> ResolvedVocabularySnapshot {
+        resolve(
+            catalog: catalog, preferences: preferences, personalWords: personalWords,
+            company: CompanyVocabularyProjection(snapshot: companySnapshot, validUntil: companyValidUntil)
+        )
+    }
+
+    static func resolve(
+        catalog: SharedVocabularyCatalog,
+        preferences: SharedVocabularyPreferences,
+        personalWords: [String],
+        company: CompanyVocabularyProjection?, replacementLiterals: [String] = []
     ) -> ResolvedVocabularySnapshot {
         var personal: [String: String] = [:]
         for raw in personalWords.prefix(SharedVocabularyLimits.personalTerms).sorted() {
-            guard let word = try? validatedTerm(raw) else { continue }
+            let personalText = raw.replacingOccurrences(of: "\t", with: " ")
+            guard let word = try? validatedTerm(personalText) else { continue }
             if personal[key(word)] == nil { personal[key(word)] = word }
         }
-        let suppressed = Set(preferences.suppressed.map(key))
+        var suppressed = Set(preferences.suppressed.map(key))
+        var overrides: [String: String] = [:]
+        for (stored, replacement) in preferences.overrides {
+            let folded = key(stored)
+            if let prior = overrides[folded], prior != replacement {
+                // Both originals remain editable. Exclude only this ambiguous
+                // spelling until its conflicting choices are resolved.
+                suppressed.insert(folded)
+            } else {
+                overrides[folded] = replacement
+            }
+        }
         var shared: [String: String] = [:]
         for term in catalog.terms.sorted() {
             let source = key(term)
             guard !suppressed.contains(source), personal[source] == nil else { continue }
-            let preferred = preferences.overrides[source] ?? term
+            let preferred = overrides[source] ?? term
             shared[key(preferred)] = preferred
         }
-        // A personal word also wins when it collides with an override's output.
-        let candidates = personal.keys.sorted().compactMap { personal[$0] }
+        // Keep the original local-only ordering, including override collisions,
+        // as the exact fallback for an absent, empty or expired company source.
+        let localCandidates = personal.keys.sorted().compactMap { personal[$0] }
             + shared.keys.sorted().filter { personal[$0] == nil }.compactMap { shared[$0] }
+        let baseline = bounded(localCandidates, revision: catalog.revision)
+        guard let company, company.activeTermCount > 0 else { return baseline }
+        let emptyCoverage = CompanyVocabularyCoverage(
+            activeTermCount: company.activeTermCount, unsupportedTermCount: company.unsupportedTermCount,
+            eligibleTermCount: 0, includedTermCount: 0
+        )
+        guard !company.terms.isEmpty else {
+            return withCompany(baseline, baseline: baseline, company: company, coverage: emptyCoverage)
+        }
+
+        struct Candidate {
+            let spelling: String
+            let isOverride: Bool
+            let source: String
+            let isCompany: Bool
+        }
+        var companySources = Set<String>()
+        var companyWords: [String: Candidate] = [:]
+        // Resolve an unexpected duplicate normalization key by stable term id,
+        // not by the producer's array order or a dictionary iteration order.
+        let orderedCompany = company.terms.sorted {
+            let first = key($0.spelling), second = key($1.spelling)
+            return first == second ? $0.id < $1.id : first < second
+        }
+        for term in orderedCompany {
+            let source = key(term.spelling)
+            guard companySources.insert(source).inserted,
+                !suppressed.contains(source), personal[source] == nil
+            else { continue }
+            let preferred = overrides[source] ?? term.spelling
+            guard let spelling = try? validatedTerm(preferred), personal[key(spelling)] == nil else { continue }
+            let output = key(spelling)
+            let candidate = Candidate(spelling: spelling, isOverride: overrides[source] != nil, source: source, isCompany: true)
+            // An existing explicit spelling choice wins an output collision;
+            // equal-ranked company candidates keep their stable source order.
+            if let previous = companyWords[output], previous.isOverride || !candidate.isOverride { continue }
+            companyWords[output] = candidate
+        }
+        guard !companyWords.isEmpty else {
+            return withCompany(baseline, baseline: baseline, company: company, coverage: emptyCoverage)
+        }
+        var localWords: [String: Candidate] = [:]
+        for term in catalog.terms.sorted() {
+            let source = key(term)
+            guard !companySources.contains(source), !suppressed.contains(source), personal[source] == nil else { continue }
+            let preferred = overrides[source] ?? term
+            let output = key(preferred)
+            guard personal[output] == nil else { continue }
+            localWords[output] = Candidate(spelling: preferred, isOverride: overrides[source] != nil, source: source, isCompany: false)
+        }
+
+        // Personal words, then existing explicit spelling choices, then company
+        // canonicals, then local canonicals. Company wins equal-ranked outputs.
+        var choices = localWords.filter { $0.value.isOverride }
+        for (output, candidate) in companyWords where candidate.isOverride { choices[output] = candidate }
+        let companyCanonicals = companyWords.filter { !$0.value.isOverride && choices[$0.key] == nil }
+        let localCanonicals = localWords.filter {
+            !$0.value.isOverride && choices[$0.key] == nil && companyWords[$0.key] == nil
+        }
+        let candidates = personal.keys.sorted().compactMap { personal[$0] }
+            + choices.keys.sorted().compactMap { choices[$0]?.spelling }
+            + companyCanonicals.keys.sorted().compactMap { companyCanonicals[$0]?.spelling }
+            + localCanonicals.keys.sorted().compactMap { localCanonicals[$0]?.spelling }
+        let resolved = bounded(candidates, revision: catalog.revision)
+        let companyCandidateKeys = Set(choices.filter { $0.value.isCompany }.keys).union(companyCanonicals.keys)
+        let includedKeys = Set(resolved.words.map(key))
+        let includedSources = Set(companyCandidateKeys.intersection(includedKeys).compactMap { companyWords[$0]?.source })
+        let coverage = CompanyVocabularyCoverage(
+            activeTermCount: company.activeTermCount, unsupportedTermCount: company.unsupportedTermCount,
+            eligibleTermCount: companyCandidateKeys.count,
+            includedTermCount: companyCandidateKeys.intersection(includedKeys).count
+        )
+        var rules = CompanySpellingRules()
+        let replacements = [String](personal.keys) + preferences.suppressed + Array(preferences.overrides.keys)
+            + Array(preferences.overrides.values) + replacementLiterals
+        for literal in replacements { rules.protect(literal) }
+        for term in orderedCompany {
+            let source = key(term.spelling)
+            let target = overrides[source] ?? term.spelling
+            guard !suppressed.contains(source), personal[source] == nil,
+                  includedSources.contains(source) else { continue }
+            // Ordinary titles (including product names) leave ordinary sentences unchanged.
+            let fullPersonName = term.kind == .person && term.spelling.split(separator: " ").count >= 2
+            guard fullPersonName || CompanySpellingRules.hasDistinctiveSpelling(term.spelling) else {
+                rules.registerOrdinary(canonical: term.spelling, spelling: target, aliases: term.aliases,
+                                       observed: term.observedAliases, isProduct: term.kind == .product)
+                continue
+            }
+            rules.register(form: term.spelling, spelling: target, isProductName: term.kind == .product)
+            for alias in term.aliases {
+                rules.register(form: alias, spelling: target, isObserved: term.observedAliases.contains(alias))
+            }
+        }
+        return withCompany(resolved, baseline: baseline, company: company, coverage: coverage, rules: rules, includedSources: includedSources)
+    }
+
+    private static func withCompany(
+        _ resolved: ResolvedVocabularySnapshot, baseline: ResolvedVocabularySnapshot,
+        company: CompanyVocabularyProjection, coverage: CompanyVocabularyCoverage, rules: CompanySpellingRules = .init(),
+        includedSources: Set<String> = []
+    ) -> ResolvedVocabularySnapshot {
+        return .init(
+            revision: resolved.revision, words: resolved.words, omittedCount: resolved.omittedCount,
+            companyValidUntil: company.validUntil, wordsWithoutCompany: baseline.words,
+            omittedWithoutCompany: baseline.omittedCount, companyLease: company.lease, validity: company.validity,
+            companyCoverage: coverage, companyRules: rules, includedCompanySources: includedSources
+        )
+    }
+
+    private static func bounded(_ candidates: [String], revision: Int) -> ResolvedVocabularySnapshot {
         var words: [String] = []
         var bytes = 0
         for term in candidates {
@@ -152,7 +504,7 @@ enum SharedVocabularyResolver {
             words.append(term)
             bytes += cost
         }
-        return .init(revision: catalog.revision, words: words, omittedCount: candidates.count - words.count)
+        return .init(revision: revision, words: words, omittedCount: candidates.count - words.count)
     }
 }
 
