@@ -1,32 +1,119 @@
-# Item 4663, IssueLog 5C155B42. The master design for PR checks is
-# ForIT/for-dev DESIGN.md §12, Phase 2, Forgejo code hosting (item 1156).
-# Project-owned PR verification only. Reviews and deployment remain separate.
+# Item 3942 (route of Connect 8459). Ordinary check for same-repository pull
+# requests to main. It runs Dictate's portable checks, the steps of
+# .forit-build/pr-checks/dictate-portable-checks.yml, on the merge of the PR
+# base into the PR head: the base's scripts and suites are still present, shell
+# syntax of the release scripts, and the script test suites, which use invented
+# fixtures only. Unprivileged: read-only contents, no secrets, no artifacts, no
+# signing, no deployment. The 219 native Swift checks stay on the Mini route.
 name: Project checks
 'on':
-  pull_request_target:
+  pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
 
 jobs:
-  verify:
+  portable-checks:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: forit-linux
-    timeout-minutes: 60
+    timeout-minutes: 30
+    env:
+      # The base comes from the event, not FORGEJO_SHA, which is the head here.
+      VERIFY_BASE: ${{ github.event.pull_request.base.sha }}
+      CHECK_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Checkout the PR head
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Run the trusted base plan on the merge result
+
+      - name: Merge the PR base into the PR head
+        shell: bash
         run: |
-          set -eu
-          umask 022
-          rail=$(mktemp -d "$RUNNER_TEMP/project-checks.XXXXXXXX")
-          export PLAYWRIGHT_BROWSERS_PATH="$(mktemp -d "$RUNNER_TEMP/project-browsers.XXXXXXXX")"
-          for file in project_driver.py ci_pr_checks.py ci-npm-cache.py policy.json; do
-            git show "$FORGEJO_SHA:.forit-build/runner/$file" > "$rail/$file"
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CHECK_SHA"
+          test -z "$(git config --local --get-regexp '^http\..*extraheader$' || true)"
+          git cat-file -e "$VERIFY_BASE^{commit}"
+          git -c user.name='Project checks' -c user.email=project-checks@invalid -c commit.gpgsign=false \
+            merge --no-ff --no-edit --no-verify --quiet "$VERIFY_BASE"
+          git merge-base --is-ancestor "$VERIFY_BASE" HEAD
+          git merge-base --is-ancestor "$CHECK_SHA" HEAD
+          echo "checking $(git rev-parse HEAD): base $VERIFY_BASE merged into head $CHECK_SHA"
+
+      - name: Base scripts and suites are still present
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=${VERIFY_BASE:?the PR base commit is not set}
+          git cat-file -e "$base^{commit}"
+          missing=0
+          while IFS= read -r -d '' path; do
+            if [ -f "$path" ] && [ ! -L "$path" ] && [ -s "$path" ]; then
+              echo "present $path"
+            else
+              echo "missing or empty: $path is on the base $base" >&2
+              missing=1
+            fi
+          done < <(git ls-tree -z --name-only "$base" -- scripts/ | grep -zE '^scripts/([^/]+\.sh|test_forit_[^/]+\.py)$')
+          if [ -e forit/company-ui-check-contract.json ]; then
+            suite=scripts/test_forit_company_ui_check.py
+            if [ -f "$suite" ] && [ ! -L "$suite" ] && [ -s "$suite" ]; then
+              echo "present $suite (forit/company-ui-check-contract.json is present)"
+            else
+              echo "missing or empty: $suite is required while forit/company-ui-check-contract.json is present" >&2
+              missing=1
+            fi
+          fi
+          test "$missing" = 0
+
+      - name: Shell syntax of the release scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The base's scripts/*.sh plus any the pull request adds.
+          base=${VERIFY_BASE:?the PR base commit is not set}
+          shopt -s nullglob
+          mapfile -d '' -t scripts < <({ git ls-tree -z --name-only "$base" -- scripts/; printf '%s\0' scripts/*.sh; } \
+            | grep -zE '^scripts/[^/]+\.sh$' | sort -zu)
+          test "${#scripts[@]}" -gt 0
+          for script in "${scripts[@]}"; do
+            bash -n "$script"
+            echo "syntax ok $script"
           done
-          python3 -I -B "$rail/project_driver.py"
+
+      - name: Script test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The base's scripts/test_forit_*.py suites plus any the pull request
+          # adds, and the Company terms UI check suite while its contract is
+          # present. Each suite must run and report at least one test. Suites
+          # run with no inherited variables, an empty HOME and a fresh TMPDIR.
+          base=${VERIFY_BASE:?the PR base commit is not set}
+          home=$(mktemp -d "$RUNNER_TEMP/portable-home.XXXXXXXX")
+          tmp=$(mktemp -d "$RUNNER_TEMP/portable-tmp.XXXXXXXX")
+          shopt -s nullglob
+          required=()
+          if [ -e forit/company-ui-check-contract.json ]; then
+            required=(scripts/test_forit_company_ui_check.py)
+          fi
+          mapfile -d '' -t suites < <({ git ls-tree -z --name-only "$base" -- scripts/; printf '%s\0' scripts/test_forit_*.py "${required[@]}"; } \
+            | grep -zE '^scripts/test_forit_[^/]+\.py$' | sort -zu)
+          test "${#suites[@]}" -gt 0
+          py=$(command -v python3)
+          clean_path="$(dirname "$py"):/usr/bin:/bin"
+          env -i PATH="$clean_path" "$py" -B -c 'import sys; print("python", sys.version.split()[0])'
+          log=$(mktemp "$tmp/suite-log.XXXXXXXX")
+          for suite in "${suites[@]}"; do
+            echo "== $suite"
+            env -i PATH="$clean_path" HOME="$home" TMPDIR="$tmp" LANG=C.UTF-8 \
+              "$py" -B "$suite" 2>&1 | tee "$log"
+            if ! grep -Eq '^Ran [1-9][0-9]* tests? in ' "$log"; then
+              echo "$suite reported no tests" >&2
+              exit 1
+            fi
+          done
+          echo "${#suites[@]} suites passed"
