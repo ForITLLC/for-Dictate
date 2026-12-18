@@ -105,6 +105,28 @@ final class TinycastHistoryExporterTests: XCTestCase {
         }
     }
 
+    /// The exporter awaits the worker from the main actor after every saved transcription. A
+    /// `@ModelActor` worker ran that whole refresh on the main thread and delayed the recording shortcut.
+    func testRefreshAwaitedFromMainActorRunsOffMainThread() async throws {
+        let container = try makeContainer()
+        try await Task.detached {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            context.insert(Transcription(text: "Synthetic off-main record", duration: 1, transcriptionStatus: .completed))
+            try context.save()
+        }.value
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dictate-worker-synthetic-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let worker = TinycastHistorySnapshotWorker(modelContainer: container)
+        let result = await worker.refresh(baseDirectory: root)
+        let ranOnMainThread = await worker.lastRefreshRanOnMainThread
+
+        XCTAssertEqual(result, .published)
+        XCTAssertFalse(ranOnMainThread, "History export must not block the main thread that dispatches shortcuts.")
+    }
+
     func testUnrelatedContainerSaveDoesNotRefreshBoundSnapshot() async throws {
         let bound = try makeContainer()
         let unrelated = try makeContainer()
