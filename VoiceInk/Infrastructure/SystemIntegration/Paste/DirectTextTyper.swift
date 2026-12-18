@@ -21,14 +21,14 @@ enum DirectTextTyper {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    static func type(_ text: String) async -> Result {
+    static func type(_ text: String, canPost: () -> Bool = { true }) async -> Result {
         guard AXIsProcessTrusted(), let chunks = unicodeChunks(for: text), !chunks.isEmpty,
             let source = CGEventSource(stateID: .privateState)
         else { return .notPosted }
 
         var postedChunks = 0
         for chunk in chunks {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, canPost(),
                 let down = CGEvent(keyboardEventSource: source, virtualKey: 0x31, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: 0x31, keyDown: false)
             else { return postedChunks == 0 ? .notPosted : .partiallyPosted }

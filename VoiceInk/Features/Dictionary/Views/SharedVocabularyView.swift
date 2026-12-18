@@ -83,7 +83,7 @@ struct SharedVocabularyView: View {
     }
 
     private func termRow(_ term: String) -> some View {
-        let key = SharedVocabularyResolver.key(term)
+        let key = SharedVocabularyResolver.storageKey(term)
         let override = service.preferences.overrides[key]
         return HStack(alignment: .top) {
             Toggle(isOn: Binding(

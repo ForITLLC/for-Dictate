@@ -47,6 +47,9 @@ PLISTBUDDY = "/usr/libexec/PlistBuddy"
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 APP_NAME = "ForIT Dictate.app"
 TEAM = "UUSSWWML2A"
+UNSAFE_WORDS = ("eval", "source", "exec", "osascript", "pkill", "killall", "kill", "open", "launchctl", "curl", "wget", "ssh", "scp")
+UNSAFE_ROUTE = r"\b(?:" + "|".join(UNSAFE_WORDS) + r")\b"
+NEUTRAL_ROOT = Path("/synthetic-root")
 
 
 # Every command is an inert Python shim, started directly by its absolute -S
@@ -260,30 +263,17 @@ class InstallContractTests(unittest.TestCase):
         self.config_path = self.root / "scenario.json"
         self.log = self.root / "commands.jsonl"
         self.installer = self.root / "checkout" / "forit-install.sh"
-        substitutions = [
-            ('DEST="/Applications/$APP_NAME.app"', 'DEST="' + str(self.applications) + '/$APP_NAME.app"'),
-            ("PLISTBUDDY=" + PLISTBUDDY, "PLISTBUDDY=" + str(self.shims / "PlistBuddy")),
-            ("LSREG=" + LSREGISTER, "LSREG=" + str(self.shims / "lsregister")),
-        ]
-        adjusted = self.source
-        for before, after in substitutions:
-            self.assertEqual(adjusted.count(before), 1, "Fixed installer constant drift: " + before)
-            adjusted = adjusted.replace(before, after, 1)
+        adjusted = self.relocated(self.root)
         reversed_copy = adjusted
-        for before, after in reversed(substitutions):
+        for before, after in reversed(self.substitutions(self.root)):
             self.assertEqual(reversed_copy.count(after), 1)
             reversed_copy = reversed_copy.replace(after, before, 1)
         self.assertEqual(reversed_copy, self.source, "Only fixed platform constants may differ")
-        code = "\n".join(line for line in adjusted.splitlines() if not line.lstrip().startswith("#"))
-        self.assertNotRegex(code, r"(?<![A-Za-z0-9_$./-])/(?:usr/(?:bin|sbin|libexec)|bin|sbin|System/Library)/[A-Za-z0-9_./-]+", "Unstubbed absolute command")
-        # Gatekeeper's fixed assessment type is data, not the app-launch command.
-        # Exempt only this one literal in the scan; executed fixture bytes stay intact.
-        assessment = "spctl -a -t open --context context:primary-signature"
-        self.assertEqual(code.count(assessment), 1, "Fixed Gatekeeper assessment drift")
-        execution_scan = code.replace(assessment, "spctl -a -t synthetic-assessment --context context:primary-signature", 1)
-        self.assertNotRegex(execution_scan, r"\b(?:eval|source|exec|osascript|pkill|killall|kill|open|launchctl|curl|wget|ssh|scp)\b", "Installer added an unsafe execution route")
-        self.assertNotIn("/dev/tcp", code)
-        self.assertNotIn("/dev/udp", code)
+        # The executed copy differs from the installer only in those three
+        # constants, so the scans read the same installer under a fixed neutral
+        # root. Every word of the installer itself is still judged. A word in this
+        # test's own temporary path, which a builder chooses, is not installer text.
+        self.scan_installer(self.relocated(NEUTRAL_ROOT))
         self.installer.write_text(adjusted)
         commands = {
             "dirname", "basename", "uname", "shasum", "codesign", "spctl", "xcrun", "pgrep", "hdiutil", "ditto", "mv",
@@ -300,6 +290,33 @@ class InstallContractTests(unittest.TestCase):
             "LANG": "C", "LC_ALL": "C", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
         }
         self.before = self.inventory(self.applications)
+
+    @staticmethod
+    def substitutions(root):
+        return [
+            ('DEST="/Applications/$APP_NAME.app"', 'DEST="' + str(root / "Applications") + '/$APP_NAME.app"'),
+            ("PLISTBUDDY=" + PLISTBUDDY, "PLISTBUDDY=" + str(root / "bin" / "PlistBuddy")),
+            ("LSREG=" + LSREGISTER, "LSREG=" + str(root / "bin" / "lsregister")),
+        ]
+
+    def relocated(self, root):
+        adjusted = self.source
+        for before, after in self.substitutions(root):
+            self.assertEqual(adjusted.count(before), 1, "Fixed installer constant drift: " + before)
+            adjusted = adjusted.replace(before, after, 1)
+        return adjusted
+
+    def scan_installer(self, text):
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"(?<![A-Za-z0-9_$./-])/(?:usr/(?:bin|sbin|libexec)|bin|sbin|System/Library)/[A-Za-z0-9_./-]+", "Unstubbed absolute command")
+        # Gatekeeper's fixed assessment type is data, not the app-launch command.
+        # Exempt only this one literal in the scan; executed fixture bytes stay intact.
+        assessment = "spctl -a -t open --context context:primary-signature"
+        self.assertEqual(code.count(assessment), 1, "Fixed Gatekeeper assessment drift")
+        execution_scan = code.replace(assessment, "spctl -a -t synthetic-assessment --context context:primary-signature", 1)
+        self.assertNotRegex(execution_scan, UNSAFE_ROUTE, "Installer added an unsafe execution route")
+        self.assertNotIn("/dev/tcp", code)
+        self.assertNotIn("/dev/udp", code)
 
     @staticmethod
     def make_app(path, marker, build):
@@ -462,6 +479,36 @@ class InstallContractTests(unittest.TestCase):
         self.assertTrue(any(row["argv"][-1].endswith(".dmg") for row in staples))
         self.assertTrue(any(row["argv"][-1].endswith(".app") for row in staples))
         self.assertIn("1842", result.stdout)
+
+    def test_scan_still_refuses_every_unsafe_word_in_the_installer_text(self):
+        neutral = self.relocated(NEUTRAL_ROOT)
+        self.scan_installer(neutral)
+        self.assertNotRegex(str(NEUTRAL_ROOT), UNSAFE_ROUTE)
+        for word in UNSAFE_WORDS:
+            # A path written in the installer itself is installer text and stays refused.
+            for line in (word + " synthetic.invalid", "  " + word + ' "$DMG"', "value=$(" + word + ")",
+                         "/synthetic/" + word + "-runs/tool"):
+                with self.subTest(line=line), self.assertRaises(AssertionError):
+                    self.scan_installer(neutral + line + "\n")
+        for line in ("/usr/bin/true", ": </dev/tcp/synthetic.invalid/1", ": </dev/udp/synthetic.invalid/1"):
+            with self.subTest(line=line), self.assertRaises(AssertionError):
+                self.scan_installer(neutral + line + "\n")
+
+    def test_temporary_path_named_like_refused_commands_installs_and_is_not_judged(self):
+        named = self.root / "ssh-runs" / "exec" / "open" / ".tmp"
+        named.mkdir(parents=True)
+        previous = tempfile.tempdir
+        tempfile.tempdir = str(named)
+        try:
+            self.setUp()
+        finally:
+            tempfile.tempdir = previous
+        self.assertIn("/ssh-runs/exec/open/.tmp/", str(self.root))
+        self.assertRegex(self.installer.read_text(), UNSAFE_ROUTE)
+        result, records = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.destination / "fixture-version").read_text(), "new")
+        self.assertTrue(records)
 
     def test_parent_guard_refuses_process_and_network_without_launching(self):
         with self.assertRaisesRegex(AssertionError, "unowned subprocess"):

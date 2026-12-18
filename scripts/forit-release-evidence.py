@@ -287,7 +287,23 @@ def atomic_receipt(directory, receipt):
             pass
 
 
-def collect(output, commit, build, version, exit_code):
+def bindings(commit, job, packaging, digest, errors):
+    """The launcher's bindings for the prepared app. A PASS carries all four.
+
+    A FAIL carries whichever were known and well formed; the product commit always is.
+    """
+    known = {"productCommit": commit}
+    for name, value, pattern in (("jobID", job, "apple-for-Dictate-" + re.escape(commit[:12]) + "-[0-9a-f]{12}"),
+                                 ("packagingCommit", packaging, "[0-9a-f]{40}"),
+                                 ("inputSHA256", digest, "[0-9a-f]{64}")):
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            known[name] = value
+        else:
+            errors.append(name + ": release binding is missing or malformed")
+    return known
+
+
+def collect(output, commit, build, version, exit_code, job=None, packaging=None, digest=None):
     request = {"app": "for-Dictate", "platform": "macos", "bundleId": BUNDLE_ID,
                "commit": commit, "build": build, "version": version}
     errors = []
@@ -296,6 +312,7 @@ def collect(output, commit, build, version, exit_code):
                "status": "FAIL", "createdAt": datetime.now(timezone.utc).isoformat(),
                "validationScope": "retained-release-outputs", "nativeChecksExecutedByHelper": False,
                "files": files, "validationErrors": errors, "dmg": None}
+    receipt.update(bindings(commit, job, packaging, digest, errors))
     with output_directory(output) as directory:
         for name in FILES:
             try:
@@ -326,6 +343,10 @@ def main(argv=None):
     parser.add_argument("--build", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--exit-code", required=True, type=int)
+    # The launcher's bindings for the prepared app. A failure before deliver has none.
+    parser.add_argument("--job-id")
+    parser.add_argument("--packaging-commit")
+    parser.add_argument("--input-sha256")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("commit must be a full lowercase 40-hex SHA")
@@ -334,7 +355,8 @@ def main(argv=None):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", args.version):
         parser.error("version must contain one to three numeric components")
     try:
-        receipt = collect(args.output, args.commit, args.build, args.version, args.exit_code)
+        receipt = collect(args.output, args.commit, args.build, args.version, args.exit_code,
+                          args.job_id, args.packaging_commit, args.input_sha256)
         print("Release evidence: {} (release exit {}); {}".format(
             receipt["status"], args.exit_code, args.output / RECEIPT_NAME))
         return 1 if args.exit_code == 0 and receipt["status"] != "PASS" else 0

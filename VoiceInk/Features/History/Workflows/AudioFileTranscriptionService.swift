@@ -65,7 +65,8 @@ class AudioTranscriptionService: ObservableObject {
             let requestContext = TranscriptionRequestContext(
                 language: language,
                 prompt: model.provider == .whisper ? WhisperPrompt.resolvedPrompt(for: language) : nil,
-                vocabulary: vocabulary
+                vocabulary: vocabulary,
+                zoomTextPolishingEnabled: mode?.zoomTextPolishingEnabled ?? false
             )
             let modeName = (mode?.isEnabled == true) ? mode?.name : nil
             let modeEmoji = (mode?.isEnabled == true) ? mode?.icon.value : nil
@@ -73,9 +74,10 @@ class AudioTranscriptionService: ObservableObject {
             let transcriptionStart = Date()
             var text = try await serviceRegistry.transcribe(audioURL: url, model: model, context: requestContext)
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+            let modelOutput = text
             text = TranscriptionOutputFilter.filter(text, language: language)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            text = try await vocabulary.correctTranscription(text)
+            text = try await vocabulary.correctPersonalTranscription(text)
             let formattingConfiguration = ModeRuntimeResolver.transcriptionFormattingConfiguration(mode: mode)
 
             if formattingConfiguration.isTextFormattingEnabled {
@@ -87,11 +89,7 @@ class AudioTranscriptionService: ObservableObject {
 
             let audioAsset = AVURLAsset(url: url)
             let duration = CMTimeGetSeconds(try await audioAsset.load(.duration))
-            let recordingsDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
-                0
-            ]
-            .appendingPathComponent("io.forit.dictate")
-            .appendingPathComponent("Recordings")
+            let recordingsDirectory = AppDirectories.recordings
 
             let fileName = "retranscribed_\(UUID().uuidString).wav"
             let permanentURL = recordingsDirectory.appendingPathComponent(fileName)
@@ -132,9 +130,9 @@ class AudioTranscriptionService: ObservableObject {
                         vocabulary: vocabulary
                     )
                     let newTranscription = Transcription(
-                        text: originalText,
+                        text: vocabulary.finalizeCompanySpelling(originalText),
+                        rawText: modelOutput,
                         duration: duration,
-                        enhancedText: enhancementResult.text,
                         audioFileURL: permanentURLString,
                         transcriptionModelName: model.displayName,
                         aiEnhancementModelName: enhancementConfiguration.modelName
@@ -143,11 +141,11 @@ class AudioTranscriptionService: ObservableObject {
                             ?? enhancementConfiguration.prompt?.title,
                         transcriptionDuration: transcriptionDuration,
                         enhancementDuration: enhancementResult.duration,
-                        aiRequestSystemMessage: enhancementResult.systemMessage,
-                        aiRequestUserMessage: enhancementResult.userMessage,
                         modeName: modeName,
-                        modeEmoji: modeEmoji
+                        modeEmoji: modeEmoji,
+                        transcriptionStatus: .completed
                     )
+                    newTranscription.recordEnhancement(enhancementResult.response, correcting: vocabulary.finalizeCompanySpelling)
                     modelContext.insert(newTranscription)
                     do {
                         try modelContext.save()
@@ -168,7 +166,8 @@ class AudioTranscriptionService: ObservableObject {
                     let failureDescription = EnhancementFailureFormatter.description(for: error)
                     let failureMessage = EnhancementFailureFormatter.message(description: failureDescription)
                     let newTranscription = Transcription(
-                        text: originalText,
+                        text: vocabulary.finalizeCompanySpelling(originalText),
+                        rawText: modelOutput,
                         duration: duration,
                         enhancedText: failureMessage,
                         audioFileURL: permanentURLString,
@@ -178,7 +177,8 @@ class AudioTranscriptionService: ObservableObject {
                         promptName: enhancementConfiguration.prompt?.title,
                         transcriptionDuration: transcriptionDuration,
                         modeName: modeName,
-                        modeEmoji: modeEmoji
+                        modeEmoji: modeEmoji,
+                        transcriptionStatus: .completed
                     )
                     modelContext.insert(newTranscription)
                     do {
@@ -200,14 +200,16 @@ class AudioTranscriptionService: ObservableObject {
                 }
             } else {
                 let newTranscription = Transcription(
-                    text: originalText,
+                    text: vocabulary.finalizeCompanySpelling(originalText),
+                    rawText: modelOutput,
                     duration: duration,
                     audioFileURL: permanentURLString,
                     transcriptionModelName: model.displayName,
                     promptName: nil,
                     transcriptionDuration: transcriptionDuration,
                     modeName: modeName,
-                    modeEmoji: modeEmoji
+                    modeEmoji: modeEmoji,
+                    transcriptionStatus: .completed
                 )
                 modelContext.insert(newTranscription)
                 do {

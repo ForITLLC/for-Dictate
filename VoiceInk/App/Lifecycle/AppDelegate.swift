@@ -33,7 +33,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingOpenFileURL: URL?
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first(where: { SupportedMedia.isSupported(url: $0) }) else {
+        // Older versions registered an OAuth callback. Ignore delayed callbacks after upgrade.
+        let bundleID = Bundle.main.bundleIdentifier ?? "io.forit.dictate"
+        let mediaURLs = urls.filter { !CompanyDictionaryCallbackRoute.matches($0, bundleID: bundleID) }
+        guard let url = mediaURLs.first(where: { SupportedMedia.isSupported(url: $0) }) else {
             return
         }
 

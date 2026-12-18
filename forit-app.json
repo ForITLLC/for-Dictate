@@ -1,7 +1,7 @@
 {
   "name": "ForIT Dictate",
   "controlGuard": {
-    "commonRevision": "352f567e839b8faf61b6df5840c5275b016addce",
+    "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e",
     "targets": {
       "VoiceInk": [
         {

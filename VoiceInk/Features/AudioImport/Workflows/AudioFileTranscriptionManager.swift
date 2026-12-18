@@ -149,23 +149,23 @@ class AudioTranscriptionManager: ObservableObject {
             let accessing = item.url.startAccessingSecurityScopedResource()
             defer { if accessing { item.url.stopAccessingSecurityScopedResource() } }
 
-            let samples = try await audioProcessor.processAudioToSamples(item.url)
-            try Task.checkCancellation()
-
-            let audioAsset = AVURLAsset(url: item.url)
-            let duration = CMTimeGetSeconds(try await audioAsset.load(.duration))
-
-            let recordingsDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
-                0
-            ]
-            .appendingPathComponent("io.forit.dictate")
-            .appendingPathComponent("Recordings")
+            let recordingsDirectory = AppDirectories.recordings
 
             let fileName = "transcribed_\(UUID().uuidString).wav"
             let permanentURL = recordingsDirectory.appendingPathComponent(fileName)
 
-            try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
-            try audioProcessor.saveSamplesAsWav(samples: samples, to: permanentURL)
+            // Release the decoded samples before transcription reads the file.
+            let duration: Double
+            do {
+                let samples = try await audioProcessor.processAudioToSamples(item.url)
+                try Task.checkCancellation()
+
+                let audioAsset = AVURLAsset(url: item.url)
+                duration = CMTimeGetSeconds(try await audioAsset.load(.duration))
+
+                try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
+                try audioProcessor.saveSamplesAsWav(samples: samples, to: permanentURL)
+            }
             try Task.checkCancellation()
 
             // Phase: Transcribing
@@ -178,9 +178,10 @@ class AudioTranscriptionManager: ObservableObject {
                 context: transcriptionConfiguration.requestContext.withVocabulary(vocabulary)
             )
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+            let modelOutput = text
             text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            text = try await vocabulary.correctTranscription(text)
+            text = try await vocabulary.correctPersonalTranscription(text)
 
             let modeMetadata = transcriptionConfiguration.metadata
             let formattingConfiguration = ModeRuntimeResolver.transcriptionFormattingConfiguration(mode: mode)
@@ -220,9 +221,9 @@ class AudioTranscriptionManager: ObservableObject {
                         vocabulary: vocabulary
                     )
                     transcription = Transcription(
-                        text: cleanedText,
+                        text: vocabulary.finalizeCompanySpelling(cleanedText),
+                        rawText: modelOutput,
                         duration: duration,
-                        enhancedText: enhancementResult.text,
                         audioFileURL: permanentURL.absoluteString,
                         transcriptionModelName: currentModel.displayName,
                         aiEnhancementModelName: enhancementConfiguration.modelName
@@ -231,15 +232,16 @@ class AudioTranscriptionManager: ObservableObject {
                             ?? enhancementConfiguration.prompt?.title,
                         transcriptionDuration: transcriptionDuration,
                         enhancementDuration: enhancementResult.duration,
-                        aiRequestSystemMessage: enhancementResult.systemMessage,
-                        aiRequestUserMessage: enhancementResult.userMessage,
                         modeName: modeMetadata.name,
-                        modeEmoji: modeMetadata.emoji
+                        modeEmoji: modeMetadata.emoji,
+                        transcriptionStatus: .completed
                     )
+                    transcription.recordEnhancement(enhancementResult.response, correcting: vocabulary.finalizeCompanySpelling)
                 } catch {
                     let failureMessage = EnhancementFailureFormatter.message(for: error)
                     transcription = Transcription(
-                        text: cleanedText,
+                        text: vocabulary.finalizeCompanySpelling(cleanedText),
+                        rawText: modelOutput,
                         duration: duration,
                         enhancedText: failureMessage,
                         audioFileURL: permanentURL.absoluteString,
@@ -249,19 +251,22 @@ class AudioTranscriptionManager: ObservableObject {
                         promptName: enhancementConfiguration.prompt?.title,
                         transcriptionDuration: transcriptionDuration,
                         modeName: modeMetadata.name,
-                        modeEmoji: modeMetadata.emoji
+                        modeEmoji: modeMetadata.emoji,
+                        transcriptionStatus: .completed
                     )
                 }
             } else {
                 transcription = Transcription(
-                    text: cleanedText,
+                    text: vocabulary.finalizeCompanySpelling(cleanedText),
+                    rawText: modelOutput,
                     duration: duration,
                     audioFileURL: permanentURL.absoluteString,
                     transcriptionModelName: currentModel.displayName,
                     promptName: nil,
                     transcriptionDuration: transcriptionDuration,
                     modeName: modeMetadata.name,
-                    modeEmoji: modeMetadata.emoji
+                    modeEmoji: modeMetadata.emoji,
+                    transcriptionStatus: .completed
                 )
             }
 

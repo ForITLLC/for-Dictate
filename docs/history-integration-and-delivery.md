@@ -54,14 +54,16 @@ delay; they do not prove that the destination accepted the expected text.
 
 ## Verification
 
-Eleven XCTest cases exercise the actual Foundation-only clipboard coordinator
+Fourteen XCTest cases exercise the actual Foundation-only clipboard coordinator
 with synthetic clipboard snapshots, injected delays and recorded key events.
 They cover replacement during the pre-paste delay, replacement between Command
 and V, change-away-and-back, missing ownership, AppleScript dispatch, safe
 restoration, key release and clipboard-independent direct typing. The maintained
 integration checker includes them alongside the previous 52 tests and the 13
 Foundation-only recording-device session tests, four menu-bar icon cases and
-two vocabulary timing observation cases (82 total). The recording-device tests cover
+two vocabulary timing observation cases and eight company-dictionary DTO cases
+plus 24 recording-vocabulary spelling, lifetime and cancellation cases, fourteen Support dictionary cases and 23 launch-at-login cases (219 total). The
+recording-device tests cover
 following macOS input changes, deferred switches and stale-session cancellation
 without opening audio devices.
 

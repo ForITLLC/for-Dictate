@@ -105,7 +105,16 @@ class VoiceInkEngine: NSObject, ObservableObject {
     private(set) var activeRecordingStartID: UUID?
     private var resourceCleanupDepth = 0
     private var activePipelineTranscriptionID: UUID?
-    private var canceledPipelineTranscriptionIDs = Set<UUID>()
+    // A queued delivery keeps its own cancellation state across recorder dismissal and reuse.
+    private final class PipelineCancellation: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: false)
+
+        nonisolated var requested: Bool {
+            get { state.withLock { $0 } }
+            set { state.withLock { $0 = newValue } }
+        }
+    }
+    private var activePipelineCancellation: PipelineCancellation?
     private var activeRecordingUseCase: RecordingUseCase = .newSession
     private var activePipelineUseCase: RecordingUseCase = .newSession
     private var activeRecordingContextStore: RecordingContextSnapshotStore?
@@ -149,9 +158,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             self.assistantChat = nil
         }
 
-        let appSupportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("io.forit.dictate")
-        self.recordingsDirectory = appSupportDirectory.appendingPathComponent("Recordings")
+        self.recordingsDirectory = AppDirectories.recordings
 
         self.serviceRegistry = TranscriptionServiceRegistry(
             modelProvider: whisperModelManager,
@@ -261,6 +268,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             let recordingUseCase: RecordingUseCase = canContinueAssistantSession ? .assistantFollowUp : .newSession
 
             activePipelineTranscriptionID = nil
+            activePipelineCancellation = nil
             shouldCancelRecording = false
             partialTranscript = ""
             activeRecordingUseCase = recordingUseCase
@@ -622,7 +630,9 @@ class VoiceInkEngine: NSObject, ObservableObject {
             contextStore?.vocabularyPreparation.finish()
             transcription.text = String(localized: "Transcription Failed: No model selected")
             transcription.transcriptionStatus = TranscriptionStatus.failed.rawValue
+            SessionMetricRecorder.recordOutcome(of: transcription, in: modelContext)
             try? modelContext.save()
+            DashboardStatsCache.statsDidChange()
             recordingState = .idle
             activePipelineUseCase = .newSession
             return
@@ -630,11 +640,10 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
         let transcriptionID = transcription.id
         activePipelineTranscriptionID = transcriptionID
-        let shouldCancel = { [weak self] in
-            guard let self else { return false }
-            return self.canceledPipelineTranscriptionIDs.contains(transcriptionID)
-                || (self.activePipelineTranscriptionID == transcriptionID && self.shouldCancelRecording)
-        }
+        let cancellation = PipelineCancellation()
+        cancellation.requested = shouldCancelRecording
+        activePipelineCancellation = cancellation
+        let shouldCancel: @Sendable () -> Bool = { cancellation.requested }
 
         let vocabularyPreparation = contextStore?.vocabularyPreparation ?? RecordingVocabularyPreparation(
             savedVocabulary: CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
@@ -717,7 +726,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
         )
 
         defer {
-            canceledPipelineTranscriptionIDs.remove(transcriptionID)
+            if activePipelineCancellation === cancellation { activePipelineCancellation = nil }
         }
 
         guard activePipelineTranscriptionID == transcriptionID else { return }
@@ -749,6 +758,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     // MARK: - Cancellation
 
     func cancelRecording() async {
+        activePipelineCancellation?.requested = true
         let shouldFinishSessionImmediately: Bool
         switch recordingState {
         case .starting, .recording:
@@ -776,7 +786,8 @@ class VoiceInkEngine: NSObject, ObservableObject {
         cancelCurrentSession()
         activeRecordingStartID = nil
         activePipelineTranscriptionID = nil
-        canceledPipelineTranscriptionIDs.removeAll()
+        activePipelineCancellation?.requested = true
+        activePipelineCancellation = nil
         shouldCancelRecording = false
         partialTranscript = ""
         assistantSession.reset()
@@ -791,12 +802,6 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
     private func requestRecordingCancellation() {
         shouldCancelRecording = true
-
-        if (recordingState == .transcribing || recordingState == .enhancing),
-            let activePipelineTranscriptionID
-        {
-            canceledPipelineTranscriptionIDs.insert(activePipelineTranscriptionID)
-        }
 
         cancelCurrentSession()
     }
@@ -834,10 +839,12 @@ class VoiceInkEngine: NSObject, ObservableObject {
         transcription.markAsCanceledTranscription(duration: duration)
 
         modelContext.insert(transcription)
+        SessionMetricRecorder.recordOutcome(of: transcription, in: modelContext)
 
         do {
             try modelContext.save()
             NotificationCenter.default.post(name: .transcriptionCreated, object: transcription)
+            DashboardStatsCache.statsDidChange()
         } catch {
             logger.error("Failed to save canceled recording: \(error, privacy: .public)")
         }
@@ -900,7 +907,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
             // Preserve an already-warm XPC model immediately, while retaining the
             // debounce below before any new model preparation begins.
-            await aiService.voiceInkRefineService.keepPreparedModelWarmForRecording()
+            await VoiceInkRefineService.keepPreparedModelWarmForRecording()
 
             do {
                 try await Task.sleep(for: .milliseconds(450))
@@ -923,7 +930,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 return
             }
 
-            await aiService.voiceInkRefineService.prepareForRecording()
+            await VoiceInkRefineService.service(named: configuration.modelName)?.prepareForRecording()
         }
     }
 
@@ -951,13 +958,9 @@ class VoiceInkEngine: NSObject, ObservableObject {
         let preparationTask = voiceInkRefinePreparationTask
         voiceInkRefinePreparationTask = nil
         preparationTask?.cancel()
-        enhancementService?.clearCapturedContexts()
 
         await preparationTask?.value
-        await enhancementService?
-            .getAIService()?
-            .voiceInkRefineService
-            .unloadPreparedModelIfNeeded()
+        await VoiceInkRefineService.unloadPreparedModelIfNeeded()
     }
 
     func cleanupResources() async {

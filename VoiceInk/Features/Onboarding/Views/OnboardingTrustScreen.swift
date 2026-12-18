@@ -47,21 +47,9 @@ private struct OnboardingTrustContent: View {
 private struct TrustHeader: View {
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundColor(AppTheme.Text.primary)
-                .frame(width: 56, height: 56)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(AppTheme.Surface.controlActive)
-                )
+            OnboardingSymbolTile(systemImage: "lock.shield")
 
-            Text("ForIT Dictate is private by default")
-                .font(.system(size: 32, weight: .bold))
-                .foregroundColor(AppTheme.Text.primary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            OnboardingTitleText("ForIT Dictate is private by default")
         }
     }
 }
@@ -75,12 +63,12 @@ private struct TrustBody: View {
 
             VStack(spacing: 10) {
                 Text("Your data never has to leave your device.")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.title2.weight(.semibold))
                     .foregroundColor(AppTheme.Text.primary)
                     .multilineTextAlignment(.center)
 
                 Text("ForIT Dictate is also open source, so you can inspect every single line of code.")
-                    .font(.system(size: 13))
+                    .font(.body)
                     .foregroundColor(AppTheme.Text.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -157,11 +145,11 @@ private struct TrustPill: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.body.weight(.semibold))
                 .foregroundColor(AppTheme.Text.secondary)
 
             Text(LocalizedStringKey(title))
-                .font(.system(size: 13, weight: .semibold))
+                .font(.body.weight(.semibold))
                 .foregroundColor(AppTheme.Text.primary)
                 .lineLimit(1)
         }

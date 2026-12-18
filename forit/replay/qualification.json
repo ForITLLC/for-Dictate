@@ -1,0 +1,18 @@
+{
+  "baselineSignedSHA256": "80acaa0c0efd9f874df7187febbb184c3b637df065b4233b4ad4a43fac8fbe8b",
+  "baselineSource": "329e63bca043123dcd895d6c6435364ca59a2943",
+  "decoderPlanSHA256": "2413bba0e8ac32e44877b248c083b5f42c68d15cdb0e0cd42fd155f96f41ed34",
+  "dtoAdmissionSHA256": "4059f44cc2edc51427e86f672f801563102464b070a1d06328cb39c052cc2879",
+  "dtoSHA256": "ab71e1615edf890ed441627ed8a9132ce82b39b116c1e5f4ec55e17ddc19821f",
+  "manifests": {
+    "aliases": "a4282e9e35710418728ce2ab2b4425dc14a2a70975a9d7e3a503eef4e30bf3bc",
+    "primary": "688c14e2f6d3d39ae9dbecf6ecc85bd803c5a741573aeb9b78fb527ff7f46116"
+  },
+  "mode": "qualification",
+  "modelFileSetSHA256": "7927f04a9c3b5418840e99ed6b83fafadedddad94bc7622f70c4513f89920544",
+  "schema": "dictate-qualification-3",
+  "sdks": {
+    "baseline": "ee78635d23d52379117554ba72358b65a0612447",
+    "candidate": "5be40c5efd544dfa8dcc6feea22c8068e5a10763"
+  }
+}

@@ -135,21 +135,21 @@ actor VoiceInkRefineXPCClient {
     }
 
     func enhance(
-        transcript: String,
         modelDirectory: URL,
-        systemPrompt: String
-    ) async throws -> String {
+        prepareRequest: @Sendable () -> PreparedEnhancementRequest
+    ) async throws -> (String, PreparedEnhancementRequest) {
         try await acquireCancellableOperation()
         defer { releaseOperation() }
 
         try Task.checkCancellation()
         cancelIdleShutdown()
 
+        let sent = prepareRequest()
         let request = VoiceInkRefineEnhanceRequest(
             requestID: UUID(),
             modelDirectoryPath: modelDirectory.path,
-            systemPrompt: systemPrompt,
-            transcript: transcript
+            systemPrompt: sent.systemMessage,
+            transcript: sent.userMessage
         )
         let requestData = try JSONEncoder().encode(request)
         let activeConnection = connectionForRequest()
@@ -211,7 +211,7 @@ actor VoiceInkRefineXPCClient {
             }
 
             scheduleIdleShutdown(for: activeConnection)
-            return response.output
+            return (response.output, sent)
         } catch {
             invalidateIfCurrent(activeConnection)
             if Task.isCancelled {
