@@ -278,39 +278,44 @@ private enum OwnUI {
         }
         return result
     }
-    static func press(_ node: AXNode) throws {
-        let selector = NSSelectorFromString("accessibilityPerformPress")
-        guard node.element.responds(to: selector), let implementation = node.element.method(for: selector) else {
-            throw FixtureReason.pressUnavailable
+    // The accessible object can be the field's cell. Only edit its own
+    // control, with a frame match for proxies that don't expose a control.
+    static func searchControl(_ node: AXNode, in window: NSWindow) -> NSTextField? {
+        if let field = (node.element as? NSTextField) ?? ((node.element as? NSCell)?.controlView as? NSTextField),
+           field.window === window, field.isEditable { return field }
+        guard let frame = node.frame, !frame.isEmpty, let root = window.contentView else { return nil }
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        func find(_ view: NSView) -> NSTextField? {
+            guard !view.isHidden else { return nil }
+            if let field = view as? NSTextField, field.isEditable,
+               window.convertToScreen(field.convert(field.bounds, to: nil)).contains(center) { return field }
+            for child in view.subviews {
+                if let match = find(child) { return match }
+            }
+            return nil
         }
-        typealias Action = @convention(c) (AnyObject, Selector) -> Bool
-        let action = unsafeBitCast(implementation, to: Action.self)
-        guard action(node.element, selector) else { throw FixtureReason.pressUnavailable }
+        return find(root)
     }
-    static func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
-        guard let window = NSApp.keyWindow, NSApp.windows.contains(where: { $0 === window }) else {
+
+    // US virtual key codes for the four synthetic queries.
+    static let keyCodes: [String: UInt16] = [
+        "a": 0, "s": 1, "f": 3, "h": 4, "g": 5, "b": 11, "w": 13, "e": 14, "r": 15,
+        "2": 19, "4": 21, "5": 23, "9": 25, "7": 26, "0": 29, "o": 31, "i": 34,
+        "l": 37, "n": 45, "m": 46, " ": 49,
+    ]
+    static func key(_ character: Character, in window: NSWindow, editor: NSTextView) throws {
+        guard NSApp.keyWindow === window, window.firstResponder === editor, editor.window === window else {
             throw FixtureReason.keyWindowMissing
         }
+        let characters = String(character)
+        guard let code = keyCodes[characters.lowercased()] else { throw FixtureReason.keyEventUnavailable }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
+            guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: character.isUppercase ? .shift : [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, characters: characters, charactersIgnoringModifiers: characters,
                 isARepeat: false, keyCode: code) else { throw FixtureReason.keyEventUnavailable }
             NSApp.sendEvent(event)
         }
-    }
-    static func search(_ text: String) throws {
-        guard let field = nodes().first(where: { $0.identifier == "dictate.companyDictionary.search" }) else {
-            throw FixtureReason.searchUnavailable
-        }
-        let selector = NSSelectorFromString("setAccessibilityFocused:")
-        guard field.element.responds(to: selector), let implementation = field.element.method(for: selector) else {
-            throw FixtureReason.searchUnavailable
-        }
-        typealias Focus = @convention(c) (AnyObject, Selector, Bool) -> Void
-        unsafeBitCast(implementation, to: Focus.self)(field.element, selector, true)
-        try key("a", code: 0, modifiers: .command)
-        for character in text { try key(String(character), code: 0) }
     }
     /// A bounded wait names its own closed reason; no transition text is composed.
     static func wait(_ reason: FixtureReason, _ condition: @MainActor () -> Bool) async throws {
@@ -334,6 +339,116 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var surfaceDetail: [String: Any]?
     private var environmentEnabled: Bool?
     private var attempts: [[String: Any]] = []
+    private var searchAttempts: [[String: Any]] = []
+    private var navigationAttempts: [[String: Any]] = []
+
+    /// Reacquire the cell on each attempt. SwiftUI can replace it while
+    /// filtering. Never direct input to an unrelated first responder.
+    private func search(_ query: String, in window: NSWindow, expectedRow: String) async throws {
+        func responder() -> String {
+            guard let current = window.firstResponder else { return "none" }
+            return OwnUI.className(current)
+        }
+        func field(_ node: AXNode) -> Bool {
+            node.window == window.windowNumber && node.identifier == "dictate.companyDictionary.search"
+                && node.role == "AXTextField"
+        }
+        for method in ["keys", "fieldEditor", "accessibilityValue"] {
+            var facts: [String: Any] = ["method": method, "query": query, "beforeFocus": responder(),
+                                        "expectedRow": expectedRow, "entered": false, "filtered": false]
+            defer { searchAttempts.append(facts) }
+            guard let node = OwnUI.nodes().first(where: field) else { throw FixtureReason.searchUnavailable }
+            var control = OwnUI.searchControl(node, in: window)
+            if let control {
+                facts["controlClass"] = OwnUI.className(control)
+                facts["madeFirstResponder"] = window.makeFirstResponder(control)
+                control.selectText(nil)
+            }
+            if control?.currentEditor() == nil {
+                (node.element as? NSAccessibilityProtocol)?.setAccessibilityFocused(true)
+            }
+            try await Task.sleep(for: .milliseconds(75))
+            facts["afterFocus"] = responder()
+            if let current = OwnUI.nodes().first(where: field) {
+                control = OwnUI.searchControl(current, in: window) ?? control
+            }
+            let editor = control?.currentEditor() as? NSTextView
+            let focused = editor != nil && window.firstResponder === editor && editor?.window === window
+            facts["ownsEditor"] = focused
+            if method == "accessibilityValue" {
+                // End any preceding edit before setting the whole value. An
+                // active field editor can otherwise overwrite the assignment.
+                if focused { window.makeFirstResponder(nil) }
+                if let current = OwnUI.nodes().first(where: field),
+                   current.element.accessibilityIsAttributeSettable(.value) {
+                    current.element.accessibilitySetValue(query, forAttribute: .value)
+                    facts["entered"] = true
+                }
+            } else if let editor, focused {
+                if method == "keys" {
+                    editor.selectAll(nil)
+                    do {
+                        for character in query { try OwnUI.key(character, in: window, editor: editor) }
+                        facts["entered"] = true
+                    } catch let reason as FixtureReason {
+                        facts["keyFailure"] = reason.rawValue
+                    }
+                } else {
+                    editor.insertText(query, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+                    facts["entered"] = true
+                }
+            }
+            // A value change alone does not prove that SwiftUI received the
+            // edit. Check the exact query and the single expected row together.
+            func filtered() -> Bool {
+                let nodes = OwnUI.nodes().filter { $0.window == window.windowNumber }
+                let rows = Set(nodes.map(\.identifier).filter { $0.hasPrefix("dictate.companyDictionary.term.") })
+                let value = nodes.first(where: field).flatMap { OwnUI.object($0.element, "accessibilityValue") as? String }
+                let editing = (control?.currentEditor() as? NSTextView)?.string
+                facts["afterInput"] = responder()
+                facts["accessibilityValue"] = value.map { String($0.prefix(64)) } ?? "unavailable"
+                facts["editorValue"] = editing.map { String($0.prefix(64)) } ?? "unavailable"
+                facts["rowCount"] = rows.count
+                facts["expectedRowFound"] = rows.contains(expectedRow)
+                return (value == query || editing == query) && rows == [expectedRow]
+            }
+            guard facts["entered"] as? Bool == true else {
+                _ = filtered()
+                continue
+            }
+            do {
+                try await OwnUI.wait(.searchTimeout, filtered)
+                facts["filtered"] = true
+                return
+            } catch FixtureReason.searchTimeout { continue }
+        }
+        throw FixtureReason.searchTimeout
+    }
+
+    private func selectSection(_ title: String, in window: NSWindow, destination: String) async throws {
+        let segments = OwnUI.nodes().filter {
+            $0.window == window.windowNumber && $0.text.contains(title) && ["AXRadioButton", "AXButton"].contains($0.role)
+        }
+        // AppKit can return two proxies for the same radio button. Stop
+        // after one accepted press and verify the destination independently.
+        var facts: [String: Any] = ["title": title, "matches": segments.count, "arrived": false]
+        defer { navigationAttempts.append(facts) }
+        guard !segments.isEmpty else { throw FixtureReason.sectionUnavailable }
+        for segment in segments.prefix(2) {
+            if (segment.element as? NSAccessibilityProtocol)?.accessibilityPerformPress() == true {
+                facts["method"] = "press"
+            } else if segment.element.accessibilityActionNames().contains(.press) {
+                segment.element.accessibilityPerformAction(.press)
+                facts["method"] = "action"
+            } else { continue }
+            try await OwnUI.wait(.sectionTimeout) {
+                OwnUI.nodes().contains { $0.window == window.windowNumber && $0.identifier == destination }
+            }
+            facts["arrived"] = true
+            return
+        }
+        throw FixtureReason.pressUnavailable
+    }
 
     private func probe(_ window: NSWindow, step: String, nodes: [AXNode]) -> [String: Any] {
         let own = nodes.filter { $0.window == window.windowNumber }
@@ -659,17 +774,15 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             interactions.append(["name": "cloud revision or withdrawal updates the open Dictionary", "status": "observed"])
         }
         if fixture == "search" || fixture == "observed-search" {
-            try OwnUI.search(fixture == "search" ? "ember wash" : "amber wosh")
-            try await OwnUI.wait(.searchTimeout) {
-                visible(rowPrefix + snapshot.terms[1].id) && !visible(originalID)
-            }
-            interactions.append(["name": "keyboard search matches a spoken form", "status": "observed"])
+            try await search(fixture == "search" ? "ember wash" : "amber wosh",
+                             in: window, expectedRow: rowPrefix + snapshot.terms[1].id)
+            interactions.append(["name": "search field matches a spoken form", "status": "observed"])
         }
         if ["longnames", "term-budget", "byte-budget"].contains(fixture) {
             guard let excluded = snapshot.terms.last else { throw FixtureReason.modelExclusion }
             if fixture != "longnames" {
                 let query = fixture == "term-budget" ? "Fablegrain 279" : "Fablegrain 054"
-                try OwnUI.search(query)
+                try await search(query, in: window, expectedRow: rowPrefix + excluded.id)
             }
             try await OwnUI.wait(.exclusionTimeout) {
                 let reason = fixture == "longnames"
@@ -684,10 +797,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         if fixture == "navigation" {
             for (title, id) in [("Personal vocabulary", "fixture.personal"), ("Replacements", "fixture.replacements"),
                                 ("Company terms", originalID)] {
-                guard let segment = OwnUI.nodes().first(where: { $0.text.contains(title) && ($0.role == "AXRadioButton" || $0.role == "AXButton") })
-                else { throw FixtureReason.sectionUnavailable }
-                try OwnUI.press(segment)
-                try await OwnUI.wait(.sectionTimeout) { visible(id) }
+                try await selectSection(title, in: window, destination: id)
             }
             interactions.append(["name": "native sections switch and return to company terms", "status": "observed"])
         }
@@ -706,8 +816,8 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
                               vocabulary: vocabulary, transport: transport)
         let finalNodes = OwnUI.nodes()
         let evidence: [String: Any] = [
-            "schema": "forit.dictate.company-ui-fixture.v3", "fixture": fixture,
-            "fixtureVersion": "synthetic-support-feed-3",
+            "schema": "forit.dictate.company-ui-fixture.v4", "fixture": fixture,
+            "fixtureVersion": "synthetic-support-feed-4",
             "sourceCommit": ProcessInfo.processInfo.environment["FORIT_SOURCE_COMMIT"] ?? "",
             "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e", "pid": ProcessInfo.processInfo.processIdentifier,
             "windowNumber": capturedSurface.windowNumber, "parentWindowNumber": window.windowNumber,
@@ -722,6 +832,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             "modelState": (observedModel ?? currentModel).record, "expectedModelState": currentModel.record,
             "interactions": interactions, "hierarchy": finalNodes.map(\.record),
             "accessibility": accessibilityDetail(finalNodes),
+            "searchAttempts": searchAttempts, "navigationAttempts": navigationAttempts,
             "capture": "pending shared own-window-server receipt",
             "unexercised": ["full app window chrome and sidebar", "VoiceOver operation", "full Tab order", "production network"],
         ]
@@ -757,6 +868,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         }
         let nodes = OwnUI.nodes()
         var detail: [String: Any] = ["hierarchy": nodes.map(\.record), "interactions": interactions,
+                                     "searchAttempts": searchAttempts, "navigationAttempts": navigationAttempts,
                                      "accessibility": accessibilityDetail(nodes)]
         if let surfaceDetail { detail["surface"] = surfaceDetail }
         if let bytes = try? JSONSerialization.data(withJSONObject: detail, options: [.prettyPrinted, .sortedKeys]) {

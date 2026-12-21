@@ -48,6 +48,7 @@ OUTCOMES = MANIFEST["outcomes"]
 CONTRACT_HISTORY = {
     1: "bbe8cf48ec1aac003fedb48304f9178ed40545744cd21d73cc9e64d1b3777d41",
     2: "85f70e775a74f1a6173e0e04d12338ecb3a37c066331b4f85bced7cad73fc02e",
+    3: "23136492f8b1bbe0211a4e4613ebe4f5124d0ac0c5b8f13e0d873feffe428378",
 }
 # One SHA-256 per schema id, over the outline of the driver's CONTRACT_SHAPE.
 # A change to the shape of the manifest needs a new schema id and a new row.
@@ -588,6 +589,48 @@ class FixtureSourceTests(unittest.TestCase):
         self.assertEqual(SWIFT.count('"accessibility": accessibilityDetail('), 2)
         self.assertTrue({"hierarchy", "accessibility"} <= set(MANIFEST["results"]["cell"]["keys"]))
 
+    def test_all_search_queries_have_real_key_codes_and_a_scoped_editor(self):
+        codes = block("    static let keyCodes: [String: UInt16] = [\n", "    ]\n")
+        mapping = {key: int(code) for key, code in re.findall(r'"(.)": (\d+)', codes)}
+        # ANSI key positions in virtual key-code order, with gaps for keys
+        # outside the four synthetic queries.
+        positions = ("as.fhg...." ".b.wer...2" ".4.5.97..0" ".o..i..l.." ".....nm.. ")
+        for query in ("ember wash", "amber wosh", "Fablegrain 279", "Fablegrain 054"):
+            self.assertIn(quoted(query), SWIFT)
+            for character in query.lower():
+                self.assertEqual(positions[mapping[character]], character)
+        key = block("    static func key(", "\n    }\n")
+        for check_text in ("NSApp.keyWindow === window", "window.firstResponder === editor",
+                           "editor.window === window", "keyCode: code", "character.isUppercase", "NSApp.sendEvent(event)"):
+            self.assertIn(check_text, key)
+        self.assertIn("?.controlView as? NSTextField", SWIFT)
+        self.assertIn("field.window === window", SWIFT)
+
+    def test_search_checks_the_query_and_rows_and_retains_attempts_on_failure(self):
+        search = block("    private func search(", "\n    }\n")
+        self.assertIn('for method in ["keys", "fieldEditor", "accessibilityValue"]', search)
+        for text in ("window.makeFirstResponder(control)", "control?.currentEditor()", "try OwnUI.key(",
+                     "editor.insertText(query, replacementRange:", "accessibilitySetValue(query, forAttribute: .value)",
+                     'facts["afterFocus"]', '"beforeFocus": responder()', 'facts["accessibilityValue"]',
+                     'facts["editorValue"]', "prefix(64)", "defer { searchAttempts.append(facts) }",
+                     "(value == query || editing == query) && rows == [expectedRow]"):
+            self.assertIn(text, search)
+        self.assertEqual(SWIFT.count("try await search("), 2)
+        self.assertIn("expectedRow: rowPrefix + snapshot.terms[1].id", SWIFT)
+        self.assertIn("expectedRow: rowPrefix + excluded.id", SWIFT)
+        self.assertIn("reads(excludedPrefix + excluded.id, reason, inWindow: true)", SWIFT)
+        for name in ("searchAttempts", "navigationAttempts"):
+            self.assertEqual(SWIFT.count(f'"{name}": {name}'), 2)
+            self.assertIn(name, MANIFEST["results"]["cell"]["keys"])
+
+    def test_duplicate_segments_require_one_press_and_a_verified_destination(self):
+        press = block("    private func selectSection(", "\n    }\n")
+        order = [press.index(text) for text in ("segments.prefix(2)", "accessibilityPerformPress()",
+                 "else if", "accessibilityPerformAction(.press)", "OwnUI.wait(.sectionTimeout)",
+                 "$0.identifier == destination", 'facts["arrived"] = true', "\n            return")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(press.count("$0.window == window.windowNumber"), 2)
+
 
 class DriverTests(unittest.TestCase):
     """The driver reads the manifest and holds no second copy of what it lists."""
@@ -612,6 +655,30 @@ class DriverTests(unittest.TestCase):
                       dict(trace, samples=samples[:-1])):
             self.assertFalse(check.valid_accessibility(dict(evidence, accessibility=value)))
         self.assertIn("or not valid_accessibility(evidence)", DRIVER)
+
+    def test_search_evidence_needs_an_exact_value_and_only_the_target_row(self):
+        term = {"identifier": "dictate.companyDictionary.term.target", "window": 9}
+        failed = {"method": "keys", "filtered": False}
+        success = {"method": "fieldEditor", "filtered": True, "entered": True, "expectedRow": term["identifier"],
+                   "query": "ember wash", "editorValue": "ember wash", "accessibilityValue": ""}
+        evidence = {"windowNumber": 9, "hierarchy": [term, term], "searchAttempts": [failed, success],
+                    "navigationAttempts": []}
+        self.assertTrue(check.valid_input_attempts(evidence))
+        ax = dict(success, method="accessibilityValue", editorValue="", accessibilityValue="ember wash")
+        self.assertTrue(check.valid_input_attempts(dict(evidence, searchAttempts=[
+            failed, dict(success, filtered=False), ax])))
+        for entry in (dict(success, filtered=False), dict(success, editorValue="ember"), dict(success, entered=False),
+                      dict(success, expectedRow="other"), dict(success, method="keys"), None):
+            self.assertFalse(check.valid_input_attempts(dict(evidence, searchAttempts=[failed, entry])))
+        for rows in ([], [dict(term, window=10)], [term, dict(term, identifier="dictate.companyDictionary.term.other")]):
+            self.assertFalse(check.valid_input_attempts(dict(evidence, hierarchy=rows)))
+        self.assertIn("or not valid_input_attempts(evidence)", DRIVER)
+
+    def test_navigation_evidence_requires_three_completed_transitions(self):
+        presses = [{"arrived": True}] * 3
+        self.assertTrue(check.valid_input_attempts({"searchAttempts": [], "navigationAttempts": presses}))
+        for invalid in (None, presses[:2], presses[:2] + [{"arrived": False}]):
+            self.assertFalse(check.valid_input_attempts({"searchAttempts": [], "navigationAttempts": invalid}))
 
     def test_driver_values_are_the_manifest_values(self):
         self.assertEqual(check.ENVIRONMENT, MANIFEST["entryPoints"]["requiredEnvironment"])

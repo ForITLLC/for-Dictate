@@ -296,6 +296,31 @@ def valid_accessibility(evidence):
                     for node in nodes))
 
 
+def valid_input_attempts(evidence):
+    """Require a completed transition and check the final rows independently."""
+    attempts = evidence.get("searchAttempts")
+    presses = evidence.get("navigationAttempts")
+    if (not isinstance(presses, list) or len(presses) not in (0, 3)
+            or not all(isinstance(press, dict) and press.get("arrived") is True for press in presses)
+            or not isinstance(attempts, list) or len(attempts) > 3
+            or not all(isinstance(item, dict) for item in attempts)):
+        return False
+    if not attempts:
+        return True
+    methods = ["keys", "fieldEditor", "accessibilityValue"]
+    last = attempts[-1]
+    query = last.get("query")
+    rows = {node["identifier"] for node in evidence["hierarchy"]
+            if node.get("window") == evidence["windowNumber"]
+            and isinstance(node.get("identifier"), str) and node["identifier"].startswith("dictate.companyDictionary.term.")}
+    return (not presses and [item.get("method") for item in attempts] == methods[:len(attempts)]
+            and all(item.get("filtered") is False for item in attempts[:-1])
+            and last.get("entered") is True and last.get("filtered") is True
+            and isinstance(query, str) and 0 < len(query) <= 64
+            and query in (last.get("accessibilityValue"), last.get("editorValue"))
+            and len(rows) == 1 and isinstance(last.get("expectedRow"), str) and last["expectedRow"] in rows)
+
+
 def cell_path(fixture, appearance, size):
     """One cell's directory, relative to the artifact folder and inside the archive."""
     chosen = {"{mode}": fixture, "{appearance}": appearance, "{window}": size}
@@ -659,7 +684,7 @@ def main():
                     or evidence.get("schema") != RESULTS["cell"]["schema"] or evidence.get("fixture") != fixture
                     or evidence.get("fixtureVersion") != FIXTURE["version"]
                     or not set(RESULTS["cell"]["keys"]) <= set(evidence)
-                    or not valid_accessibility(evidence)):
+                    or not valid_accessibility(evidence) or not valid_input_attempts(evidence)):
                 raise RuntimeError(f"Native identity/isolation mismatch for {name}")
             model = expected_model(fixture)
             reported = [evidence.get("modelState"), evidence.get("expectedModelState")]
