@@ -102,8 +102,7 @@ class AIEnhancementService: ObservableObject {
         lastRequestTime = Date()
     }
 
-    /// The data: the custom vocabulary, a tagged box for each context the prompt refers to, then the transcript.
-    /// Vocabulary goes first because it rarely changes, so providers can reuse it between requests.
+    /// Vocabulary is added only at send time, after checking the company lease.
     private func contextAndTranscript(
         text: String,
         prompt: CustomPrompt,
@@ -170,6 +169,7 @@ class AIEnhancementService: ObservableObject {
         do {
             let (completion, request) = try await vocabulary.sendChatRequest(
                 instructions: prompt.systemText, contextAndTranscript: boxes,
+                includeVocabulary: prompt.uses(.vocabulary),
                 retryAfter: { error in
                     guard retryOnTimeout else { return false }
                     if case LocalAIError.timeout = error { return true }

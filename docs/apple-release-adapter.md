@@ -36,9 +36,10 @@ an unsigned check authorizes signing or delivery. Supply the intended positive
 build number even for the unsigned check. The check reserves no number.
 
 ```sh
-forit-build-submit apple --app for-Dictate --commit "$HEAD_SHA" --platform macos-check --build "$BUILD"
-forit-build-submit apple --app for-Dictate --commit "$HEAD_SHA" --platform macos-ui-check --mini-gui-guest
-forit-build-submit apple --app for-Dictate --commit "$MERGE_SHA" --platform macos --build "$BUILD" --receipt-reference "$ITEM"
+forit-build-submit apple --app for-Dictate --platform macos-compile --commit "$PRODUCT_MAIN" --packaging-commit "$PACKAGING_MAIN"
+forit-build-submit apple --app for-Dictate --platform macos-check --build "$BUILD" --commit "$PRODUCT_MAIN" --packaging-commit "$PACKAGING_MAIN"
+forit-build-submit apple --app for-Dictate --platform macos-ui-check --commit "$PRODUCT_MAIN" --packaging-commit "$PACKAGING_MAIN"
+forit-build-submit apple --app for-Dictate --platform macos --build "$BUILD" --commit "$PRODUCT_MAIN" --packaging-commit "$PACKAGING_MAIN" --receipt-reference "$OWNER_REQUEST" --capability-fingerprint "$SUPPORT_SHA256_12"
 ```
 
 Verify the plan's source, adapter and inputs. A refused plan stops that job.

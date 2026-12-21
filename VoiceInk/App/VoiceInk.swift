@@ -180,6 +180,7 @@ struct VoiceInkApp: App {
         _prewarmService = StateObject(wrappedValue: prewarmService)
 
         appDelegate.menuBarManager = menuBarManager
+        appDelegate.engine = engine
         companyDictionary.start()
 
         // Ensure no lingering recording state from previous runs
@@ -326,6 +327,7 @@ struct VoiceInkApp: App {
                             .modelContainer(container)
                             .onAppear {
                                 showLaunchRemindersIfNeeded()
+                                CohereMetalUpgradePromptCoordinator.shared.scheduleIfNeeded()
 
                                 // Run due audio-only cleanup and schedule future checks when transcript cleanup is not managing retention.
                                 if !UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isTranscriptionCleanupEnabled)
