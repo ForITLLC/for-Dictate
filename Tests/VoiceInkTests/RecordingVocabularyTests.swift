@@ -297,6 +297,9 @@ final class RecordingVocabularyTests: XCTestCase {
         XCTAssertEqual(vocabulary.terms, ["OpenAI", "Personal Name", "Café", "Screen Name"])
         let output = try await vocabulary.correctTranscription("Open AI")
         XCTAssertEqual(output, "OpenAI", "Exercise the existing production matcher, without an ASR model.")
+        let screenOnly = RecordingVocabulary(screenNames: ["Zorblax"])
+        let unchanged = try await screenOnly.correctPersonalTranscription("zorblax")
+        XCTAssertEqual(unchanged, "zorblax", "A name seen only on screen cannot set capitalization.")
         XCTAssertTrue(RecordingVocabulary(savedTerms: ["A&B <C>"]).refineRequest(instructions: "", transcript: "").systemMessage.contains("A&amp;B &lt;C&gt;"))
     }
 
@@ -315,6 +318,14 @@ final class RecordingVocabularyTests: XCTestCase {
         })
         let instructions = "Tidy the transcript."
         let chat = vocabulary.chatRequest(instructions: instructions, contextAndTranscript: userText)
+        XCTAssertTrue(chat.userMessage.hasPrefix("<VOCABULARY>\n"))
+        let omitted = vocabulary.chatRequest(instructions: instructions, contextAndTranscript: userText, includeVocabulary: false)
+        XCTAssertEqual(omitted.userMessage, userText)
+        XCTAssertNil(omitted.companyVocabulary)
+        let longList = RecordingVocabulary(screenNames: (1...501).map { "Term-\($0)" })
+        let capped = longList.chatRequest(instructions: instructions, contextAndTranscript: userText)
+        XCTAssertTrue(capped.userMessage.contains("Term-500\n</VOCABULARY>"))
+        XCTAssertFalse(capped.userMessage.contains("Term-501"))
         let refine = vocabulary.refineRequest(instructions: instructions, transcript: userText)
         for payload in [refine.systemMessage, chat.userMessage] {
             XCTAssertTrue(payload.contains(escapedName))
