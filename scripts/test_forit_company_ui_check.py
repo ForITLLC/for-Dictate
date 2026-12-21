@@ -47,6 +47,7 @@ OUTCOMES = MANIFEST["outcomes"]
 # digest --plan prints. Any change to the file needs a new version and a new row.
 CONTRACT_HISTORY = {
     1: "bbe8cf48ec1aac003fedb48304f9178ed40545744cd21d73cc9e64d1b3777d41",
+    2: "85f70e775a74f1a6173e0e04d12338ecb3a37c066331b4f85bced7cad73fc02e",
 }
 # One SHA-256 per schema id, over the outline of the driver's CONTRACT_SHAPE.
 # A change to the shape of the manifest needs a new schema id and a new row.
@@ -267,11 +268,12 @@ class ContractManifestTests(unittest.TestCase):
         for key in check.FAILURE_INDEXED:
             self.refused(changed(("failureRecord", "required"), [item for item in RECORD["required"] if item != key]), key)
         text = MANIFEST_BYTES.decode("utf-8")
+        version = f'"version": {MANIFEST["version"]},'
         for data in (b"", b"[]", b"{", b"\xff", MANIFEST_BYTES + b" " * check.CONTRACT_LIMIT, b"[" * 100_000,
-                     text.replace('"version": 1,', '"version": 1, "version": 1,', 1).encode("utf-8"),
+                     text.replace(version, version + version, 1).encode("utf-8"),
                      text.replace('"maximumCount": 4096', '"maximumCount": NaN', 1).encode("utf-8")):
             self.refused(data, data[:24])
-        self.assertIn('"version": 1,', text)
+        self.assertIn(version, text)
         self.assertIn('"maximumCount": 4096', text)
 
     def test_a_missing_or_linked_manifest_is_refused(self):
@@ -554,8 +556,37 @@ class FixtureSourceTests(unittest.TestCase):
     def test_fixture_keeps_no_account_interface_and_no_live_input(self):
         self.assertIn('let forbidden = ["connect company dictionary", "sign in", "sign out", "connect account"]', SWIFT)
         self.assertIn("FixtureReason.accountInterface", SWIFT)
-        for text in ("URLSession", "CGEvent", "AXUIElement", "NSWorkspace", "SecItem"):
+        for text in ("URLSession", "CGEvent", "AXUIElement", "NSWorkspace", "SecItem", "AXIsProcessTrusted",
+                     "AXObserver", "CGWindowList", "SCShareableContent"):
             self.assertNotIn(text, SWIFT)
+
+    def test_local_activation_precedes_interface_checks_and_keeps_the_status_assertion(self):
+        activation = block("    private func activateAccessibility(", "\n    }\n")
+        self.assertIn('for step in ["baseline", "swiftUI", "hitTest", "enhancedUI"]', activation)
+        self.assertIn(r"surface.environment(\.accessibilityEnabled, true)", activation)
+        self.assertIn("host.accessibilityHitTest(point)", activation)
+        self.assertLess(activation.index("NSApp.accessibilityIsAttributeSettable"),
+                        activation.index("NSApp.accessibilitySetValue"))
+        run = block("    private func run() async throws {\n", "\n    }\n\n")
+        order = [run.index(text) for text in (
+            "reason: .initialSurfaceTimeout", "try await activateAccessibility(", "try await OwnUI.wait(.statusTimeout)",
+            'reads("dictate.companyDictionary.status", expected)', "try await OwnUI.wait(.coverageTimeout)")]
+        self.assertEqual(order, sorted(order))
+
+    def test_success_and_failure_share_the_host_probe_and_bounded_node_classes(self):
+        paths = block("    static func hostPaths(", "\n    }\n")
+        for text in ("accessibilityChildren()", "accessibilityChildrenInNavigationOrder()",
+                     "accessibilityVisibleChildren()", "accessibilityAttributeValue(.children)",
+                     "NSAccessibility.unignoredChildren"):
+            self.assertIn(text, paths)
+        self.assertIn("in hostPaths(content) { descend(children) }", SWIFT)
+        self.assertIn("in OwnUI.hostPaths(host)", SWIFT)
+        self.assertIn("children?.count ?? -1", SWIFT)
+        self.assertIn("children?.prefix(4)", SWIFT)
+        self.assertIn('"class": OwnUI.className(element)', SWIFT)
+        self.assertIn("prefix(128)", block("    static func className(", "\n    }\n"))
+        self.assertEqual(SWIFT.count('"accessibility": accessibilityDetail('), 2)
+        self.assertTrue({"hierarchy", "accessibility"} <= set(MANIFEST["results"]["cell"]["keys"]))
 
 
 class DriverTests(unittest.TestCase):
@@ -565,6 +596,22 @@ class DriverTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dictate-company-ui-driver-")
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name).resolve()
+
+    def test_capture_requires_identified_status_in_the_captured_window(self):
+        chrome = {"window": 3, "class": "NSWindow", "identifier": ""}
+        status = {"window": 3, "class": "Element", "identifier": "dictate.companyDictionary.status"}
+        samples = [{"step": "baseline", "identifiedNodes": 0}, {"step": "swiftUI", "identifiedNodes": 1},
+                   {"step": "final", "identifiedNodes": 1, "statusFound": True}]
+        trace = {"firstIdentified": "swiftUI", "samples": samples}
+        evidence = {"windowNumber": 3, "hierarchy": [chrome, status], "accessibility": trace}
+        self.assertTrue(check.valid_accessibility(evidence))
+        for nodes in ([chrome], [dict(status, window=4)], [dict(status, **{"class": "x" * 129})],
+                      [None], [status] * 4001):
+            self.assertFalse(check.valid_accessibility(dict(evidence, hierarchy=nodes)))
+        for value in (None, {}, dict(trace, samples=samples * 2), dict(trace, firstIdentified="baseline"),
+                      dict(trace, samples=samples[:-1])):
+            self.assertFalse(check.valid_accessibility(dict(evidence, accessibility=value)))
+        self.assertIn("or not valid_accessibility(evidence)", DRIVER)
 
     def test_driver_values_are_the_manifest_values(self):
         self.assertEqual(check.ENVIRONMENT, MANIFEST["entryPoints"]["requiredEnvironment"])
@@ -1019,11 +1066,16 @@ class FailureReportTests(unittest.TestCase):
 
     def test_archive_keeps_the_record_and_its_separate_detail(self):
         self.write(self.record)
-        self.write({"hierarchy": [], "interactions": []}, "fixture-failure-detail.json")
+        detail = {"hierarchy": [{"class": "NSHostingView"}], "interactions": [],
+                  "accessibility": {"firstIdentified": "none", "samples": [
+                      {"step": "baseline", "children": -1, "navigation": 0},
+                      {"step": "final", "identifiedNodes": 0, "statusFound": False}]}}
+        self.write(detail, "fixture-failure-detail.json")
         self.write({"other": True}, "unlisted.json")
         receipt = {"cells": []}
         check.archive_evidence(self.output, receipt)
         with zipfile.ZipFile(self.output / "evidence.zip") as zipped:
+            self.assertEqual(json.loads(zipped.read("cells/full-light-900x600/fixture-failure-detail.json")), detail)
             self.assertEqual(sorted(zipped.namelist()), [
                 "cells/full-light-900x600/fixture-failure-detail.json",
                 "cells/full-light-900x600/fixture-failure.json", "screenshots-manifest.json"])

@@ -1,6 +1,6 @@
 {
   "schema": "forit.dictate.company-ui-check-contract.v1",
-  "version": 1,
+  "version": 2,
   "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e",
   "entryPoints": {
     "route": ["/bin/bash", "scripts/forit-mini-ui-check.sh", "--execute"],
@@ -13,7 +13,7 @@
     }
   },
   "fixture": {
-    "version": "synthetic-support-feed-2",
+    "version": "synthetic-support-feed-3",
     "source": "forit/ui-fixtures/CompanyDictionaryUIFixture.swift",
     "sources": [
       "VoiceInk/Features/Dictionary/Workflows/SharedVocabulary.swift",
@@ -127,8 +127,8 @@
   "results": {
     "cell": {
       "file": "fixture-result.json",
-      "schema": "forit.dictate.company-ui-fixture.v2",
-      "keys": ["schema", "fixture", "fixtureVersion", "sourceCommit", "commonRevision", "syntheticOnly", "modelState", "expectedModelState"]
+      "schema": "forit.dictate.company-ui-fixture.v3",
+      "keys": ["schema", "fixture", "fixtureVersion", "sourceCommit", "commonRevision", "syntheticOnly", "modelState", "expectedModelState", "hierarchy", "accessibility"]
     },
     "failure": {"file": "fixture-failure.json", "schema": "forit.dictate.company-ui-fixture-failure.v2"},
     "failureDetail": {"file": "fixture-failure-detail.json"},

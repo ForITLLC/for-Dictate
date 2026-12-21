@@ -128,6 +128,8 @@ private enum FixtureModel {
 private struct FixtureHost: View {
     @ObservedObject var dictionary: SupportCompanyDictionary
     @ObservedObject var vocabulary: SharedVocabularyService
+    let reportAccessibility: (Bool) -> Void
+    @Environment(\.accessibilityEnabled) private var accessibilityEnabled
     @State private var selection = DictionaryLandingSection.initial
 
     var body: some View {
@@ -137,6 +139,9 @@ private struct FixtureHost: View {
             Text("Personal vocabulary fixture").accessibilityIdentifier("fixture.personal")
         } replacements: {
             Text("Replacements fixture").accessibilityIdentifier("fixture.replacements")
+        }
+        .onChange(of: accessibilityEnabled, initial: true) { _, enabled in
+            reportAccessibility(enabled)
         }
     }
 }
@@ -202,9 +207,11 @@ private struct AXNode {
         return boxed.rectValue
     }
     var record: [String: Any] {
-        var value: [String: Any] = ["window": window, "role": role, "label": String(label.prefix(512)), "title": String(title.prefix(512)),
-                                    "identifier": identifier, "inDialog": inDialog]
-        if let frame {
+        var value: [String: Any] = ["window": window, "class": OwnUI.className(element),
+                                    "role": String(role.prefix(80)), "label": String(label.prefix(512)),
+                                    "title": String(title.prefix(512)), "identifier": String(identifier.prefix(256)),
+                                    "inDialog": inDialog]
+        if let frame, [frame.origin.x, frame.origin.y, frame.width, frame.height].allSatisfy(\.isFinite) {
             value["framePoints"] = [Double(frame.origin.x), Double(frame.origin.y), Double(frame.width), Double(frame.height)]
         } else { value["framePointsUnavailable"] = true }
         return value
@@ -215,31 +222,59 @@ private struct AXNode {
 /// connection, desktop capture, global event injection or permission request.
 @MainActor
 private enum OwnUI {
+    static func className(_ element: NSObject) -> String {
+        String(String(describing: type(of: element)).prefix(128))
+    }
+
     static func object(_ element: NSObject, _ selectorName: String) -> AnyObject? {
         let selector = NSSelectorFromString(selectorName)
         guard element.responds(to: selector) else { return nil }
         return element.perform(selector)?.takeUnretainedValue()
     }
+    // A hosting view can expose a different set in navigation order. Read
+    // each path independently, keeping nil distinct from an empty collection.
+    static func hostPaths(_ host: NSView) -> [(String, [Any]?)] {
+        [
+            ("children", host.accessibilityChildren()),
+            ("navigation", host.accessibilityChildrenInNavigationOrder()?.map { $0 as Any }),
+            ("visible", host.accessibilityVisibleChildren()),
+            ("attribute", host.accessibilityAttributeValue(.children) as? [Any]),
+            ("unignored", NSAccessibility.unignoredChildren(from: host.subviews.filter { !$0.isHidden })),
+        ]
+    }
+
     static func nodes() -> [AXNode] {
         var result: [AXNode] = []
         var visited = Set<ObjectIdentifier>()
-        func visit(_ element: NSObject, window: Int, depth: Int, dialog: Bool) {
+        func visit(_ element: NSObject, window: NSWindow, depth: Int, dialog: Bool) {
             guard depth < 30, result.count < 4_000, visited.insert(ObjectIdentifier(element)).inserted else { return }
             let role = object(element, "accessibilityRole") as? String ?? ""
             let isDialog = dialog || ["AXSheet", "AXDialog", "AXAlert"].contains(role)
-            result.append(.init(element: element, window: window, role: role,
+            result.append(.init(element: element, window: window.windowNumber, role: role,
                                 label: object(element, "accessibilityLabel") as? String ?? "",
                                 title: object(element, "accessibilityTitle") as? String ?? "",
                                 identifier: object(element, "accessibilityIdentifier") as? String ?? "",
                                 inDialog: isDialog))
-            if let children = object(element, "accessibilityChildren") as? [AnyObject] {
-                for child in children {
-                    if let child = child as? NSObject { visit(child, window: window, depth: depth + 1, dialog: isDialog) }
+            func descend(_ children: [Any]?) {
+                for case let child as NSObject in (children ?? []).prefix(4_000) {
+                    visit(child, window: window, depth: depth + 1, dialog: isDialog)
+                }
+            }
+            if let content = window.contentView, element === content {
+                for (_, children) in hostPaths(content) { descend(children) }
+            } else {
+                for name in ["accessibilityChildren", "accessibilityChildrenInNavigationOrder", "accessibilityVisibleChildren"] {
+                    descend(object(element, name) as? [Any])
                 }
             }
         }
         for window in NSApp.windows where window.isVisible {
-            visit(window, window: window.windowNumber, depth: 0, dialog: window.sheetParent != nil)
+            visit(window, window: window, depth: 0, dialog: window.sheetParent != nil)
+            // The window can flatten or omit the hosting view. Start there
+            // directly too, sharing the identity set with the window walk.
+            if let content = window.contentView {
+                visit(content, window: window, depth: 0, dialog: window.sheetParent != nil)
+            }
         }
         return result
     }
@@ -297,6 +332,72 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var expectedModel: ModelState?
     private var observedModel: ModelState?
     private var surfaceDetail: [String: Any]?
+    private var environmentEnabled: Bool?
+    private var attempts: [[String: Any]] = []
+
+    private func probe(_ window: NSWindow, step: String, nodes: [AXNode]) -> [String: Any] {
+        let own = nodes.filter { $0.window == window.windowNumber }
+        var result: [String: Any] = [
+            "step": step,
+            "identifiedNodes": own.filter { $0.identifier.hasPrefix("dictate.") || $0.identifier.hasPrefix("fixture.") }.count,
+            "statusFound": own.contains { $0.identifier == "dictate.companyDictionary.status" },
+        ]
+        if let environmentEnabled { result["environmentEnabled"] = environmentEnabled }
+        if let host = window.contentView {
+            result["hostClass"] = OwnUI.className(host)
+            result["hostInWalk"] = own.contains { $0.element === host }
+            result["subviewCount"] = host.subviews.count
+            for (name, children) in OwnUI.hostPaths(host) {
+                // -1 is nil, 0 is an actual empty array.
+                result[name] = children?.count ?? -1
+                result[name + "Classes"] = children?.prefix(4).compactMap { ($0 as? NSObject).map(OwnUI.className) } ?? []
+            }
+        }
+        return result
+    }
+
+    /// One process per cell. Try only local activation before any interaction,
+    /// without modifying a user's accessibility preferences or asking for trust.
+    private func activateAccessibility(_ window: NSWindow, surface: FixtureHost, size: CGSize) async throws {
+        for step in ["baseline", "swiftUI", "hitTest", "enhancedUI"] {
+            var facts: [String: Any] = [:]
+            switch step {
+            case "swiftUI":
+                environmentEnabled = nil
+                window.contentView = NSHostingView(rootView: surface.environment(\.accessibilityEnabled, true))
+                window.setContentSize(size)
+            case "hitTest":
+                if let host = window.contentView {
+                    let center = NSPoint(x: host.bounds.midX, y: host.bounds.midY)
+                    let point = window.convertPoint(toScreen: host.convert(center, to: nil))
+                    let hit = host.accessibilityHitTest(point) as? NSObject
+                    facts["hitClass"] = hit.map(OwnUI.className) ?? "none"
+                }
+            case "enhancedUI":
+                let attribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+                let supported = NSApp.accessibilityIsAttributeSettable(attribute)
+                facts["settable"] = supported
+                if supported {
+                    NSApp.accessibilitySetValue(NSNumber(value: true), forAttribute: attribute)
+                    facts["enabled"] = NSApp.accessibilityAttributeValue(attribute) as? Bool
+                }
+            default: break
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if step != "baseline" { try await Task.sleep(for: .milliseconds(150)) }
+            let sample = probe(window, step: step, nodes: OwnUI.nodes())
+            attempts.append(sample.merging(facts) { first, _ in first })
+            if sample["statusFound"] as? Bool == true { break }
+        }
+    }
+
+    private func accessibilityDetail(_ nodes: [AXNode]) -> [String: Any] {
+        var samples = attempts
+        if let window { samples.append(probe(window, step: "final", nodes: nodes)) }
+        let first = samples.first { ($0["identifiedNodes"] as? Int ?? 0) > 0 }
+        return ["firstIdentified": first?["step"] as? String ?? "none", "samples": samples]
+    }
 
     /// Compare the model with its expected synthetic state before the interface
     /// is driven, so a model fault is never reported as an interface timeout.
@@ -467,7 +568,9 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         }
         interactions.append(["name": "synthetic model state verified before any window exists", "status": "observed"])
         phase = .window
-        let surface = FixtureHost(dictionary: dictionary, vocabulary: vocabulary)
+        let surface = FixtureHost(dictionary: dictionary, vocabulary: vocabulary) { [weak self] enabled in
+            self?.environmentEnabled = enabled
+        }
         let hosting = NSHostingView(rootView: surface)
         let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 100, y: 100), size: requestedSize),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -481,6 +584,7 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         _ = try await prepareSurface(parent: window, size: requestedSize, appearance: appearance,
                                      dark: look == "dark", reason: .initialSurfaceTimeout)
         phase = .interface
+        try await activateAccessibility(window, surface: surface, size: requestedSize)
 
         let rowPrefix = "dictate.companyDictionary.term."
         let excludedPrefix = "dictate.companyDictionary.excluded."
@@ -600,9 +704,10 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         // The recorded model is the one last compared, not a later reading.
         try await verifyModel(currentModel, version: currentVersion, dictionary: dictionary,
                               vocabulary: vocabulary, transport: transport)
+        let finalNodes = OwnUI.nodes()
         let evidence: [String: Any] = [
-            "schema": "forit.dictate.company-ui-fixture.v2", "fixture": fixture,
-            "fixtureVersion": "synthetic-support-feed-2",
+            "schema": "forit.dictate.company-ui-fixture.v3", "fixture": fixture,
+            "fixtureVersion": "synthetic-support-feed-3",
             "sourceCommit": ProcessInfo.processInfo.environment["FORIT_SOURCE_COMMIT"] ?? "",
             "commonRevision": "e914760c390c7cc7cb407741229514ae1d4eec1e", "pid": ProcessInfo.processInfo.processIdentifier,
             "windowNumber": capturedSurface.windowNumber, "parentWindowNumber": window.windowNumber,
@@ -615,7 +720,8 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
             "hostKeychainAdapter": "not in fixture", "credentialInput": "synthetic fixture only",
             "termCount": dictionary.snapshot?.terms.count ?? 0,
             "modelState": (observedModel ?? currentModel).record, "expectedModelState": currentModel.record,
-            "interactions": interactions, "hierarchy": OwnUI.nodes().map(\.record),
+            "interactions": interactions, "hierarchy": finalNodes.map(\.record),
+            "accessibility": accessibilityDetail(finalNodes),
             "capture": "pending shared own-window-server receipt",
             "unexercised": ["full app window chrome and sidebar", "VoiceOver operation", "full Tab order", "production network"],
         ]
@@ -649,7 +755,9 @@ private final class FixtureDelegate: NSObject, NSApplicationDelegate {
         if let bytes = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
             try? bytes.write(to: ownedOutput.appendingPathComponent("fixture-failure.json"), options: .atomic)
         }
-        var detail: [String: Any] = ["hierarchy": OwnUI.nodes().map(\.record), "interactions": interactions]
+        let nodes = OwnUI.nodes()
+        var detail: [String: Any] = ["hierarchy": nodes.map(\.record), "interactions": interactions,
+                                     "accessibility": accessibilityDetail(nodes)]
         if let surfaceDetail { detail["surface"] = surfaceDetail }
         if let bytes = try? JSONSerialization.data(withJSONObject: detail, options: [.prettyPrinted, .sortedKeys]) {
             try? bytes.write(to: ownedOutput.appendingPathComponent("fixture-failure-detail.json"), options: .atomic)
