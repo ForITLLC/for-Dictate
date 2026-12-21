@@ -1093,6 +1093,36 @@ class ReleaseCoreTests(unittest.TestCase):
             self.assertLess(source.index("${" + name + ":-}"), source.index("security find-identity"))
             self.assertLess(source.index("${" + name + ":-}"), source.index("FORIT_CODESIGN_IDENTITY"))
 
+    def test_before_signing_both_staged_executables_must_be_arm64_only(self):
+        check = release_core("require_arm64() {", "# --- Sign every nested piece")
+        check = check.replace("/usr/libexec/PlistBuddy", "fixture_plist").replace("/usr/bin/lipo", "fixture_lipo")
+        body = """
+APP="ForIT Dictate.app"
+XPC="$APP/Contents/XPCServices/VoiceInkRefineXPC.xpc"
+fixture_plist() {
+  case $3 in
+    "$APP/Contents/Info.plist") echo VoiceInk ;;
+    "$XPC/Contents/Info.plist") echo VoiceInkRefineXPC ;;
+    *) return 2 ;;
+  esac
+}
+fixture_lipo() {
+  [[ $1 == -archs ]] || return 2
+  case $2 in
+    "$APP/Contents/MacOS/VoiceInk") echo "$MAIN"; return "$MAIN_EXIT" ;;
+    "$XPC/Contents/MacOS/VoiceInkRefineXPC") echo "$HELPER"; return "$HELPER_EXIT" ;;
+    *) return 2 ;;
+  esac
+}
+""" + check + 'echo "$APP_ARCH $REFINE_ARCH"'
+        good = dict(MAIN="arm64", HELPER="arm64", MAIN_EXIT="0", HELPER_EXIT="0")
+        result = shell(body, self.root, **good)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "arm64 arm64"), result.stderr)
+        for target in ("MAIN", "HELPER"):
+            for change in ({target: "x86_64"}, {target: "arm64 x86_64"}, {target: ""}, {target + "_EXIT": "1"}):
+                with self.subTest(change=change):
+                    self.refusal(shell(body, self.root, **{**good, **change}))
+
     def test_prepare_compiles_and_sign_never_does(self):
         source = (SCRIPTS / "forit-release.sh").read_text()
         prepare, marker, sign = source.partition("\n[[ $PHASE == sign ]] || fail 'invalid release phase'\n")

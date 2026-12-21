@@ -17,6 +17,7 @@ import stat
 
 LOGS = ("adapter.log", "toolchain.log", "sdk.log", "whisper.log", "resolve.log", "xcodebuild.log",
         "architectures.log", "source-before.log", "source-after.log", "Package.resolved.log", "phases.log")
+EXPECTED_ARCHITECTURES = ["arm64"]
 REQUIRED_PHASES = ("toolchain", "sdk", "whisper", "resolve", "compile", "architecture")
 SEVERITY = re.compile(r"(?:^|\s)(fatal error|error|warning|note):", re.I)
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -101,8 +102,8 @@ def receipt(root, commit, exit_code, started, phase):
     if versions != ["Xcode 27.2"]:
         problems.append("Xcode 27.2 was not established")
     archs = (output / "architectures.log").read_text().split() if "architectures.log" in files else []
-    if len(archs) != 2 or set(archs) != {"arm64", "x86_64"}:
-        problems.append("Actual lipo output is not arm64 plus x86_64")
+    if archs != EXPECTED_ARCHITECTURES:
+        problems.append("Expected exactly arm64 from lipo")
     if not build_succeeded:
         problems.append("No genuine BUILD SUCCEEDED marker")
     if errors:
@@ -132,7 +133,7 @@ def receipt(root, commit, exit_code, started, phase):
     if phase != "complete":
         problems.append(f"Adapter stopped in phase: {phase}")
     result = {"schema": "forit.dictate.unsigned-compile.v1", "app": "for-Dictate", "commit": commit,
-              "platform": "macos-compile", "configuration": "Release", "expectedArchitectures": ["arm64", "x86_64"],
+              "platform": "macos-compile", "configuration": "Release", "expectedArchitectures": EXPECTED_ARCHITECTURES,
               "signingRequested": False, "buildNumberAllocated": False, "signedRelease": False,
               "startedUTC": started, "endedUTC": datetime.now(timezone.utc).isoformat(),
               "adapterPreReceiptExit": exit_code, "adapterExit": exit_code if exit_code else int(bool(problems)),

@@ -22,7 +22,7 @@ if [[ $MODE == plan ]]; then
 import json, sys
 print(json.dumps({"app": "for-Dictate", "platform": "macos-compile", "commit": sys.argv[1],
     "nativeExecution": False, "buildNumberAllocated": False, "configuration": "Release",
-    "architectures": ["arm64", "x86_64"], "signingRequested": False,
+    "architectures": ["arm64"], "signingRequested": False,
     "command": ["/bin/bash", "scripts/forit-mini-compile.sh", "--execute"],
     "requiredEnvironment": ["FORIT_SOURCE_COMMIT", "FORIT_GATE_RUN"],
     "manifestRequiredEnv": [],
@@ -115,7 +115,7 @@ run_phase compile 90 "$OUT/xcodebuild.log" "$FORIT_XCODEBUILD" \
   -IDEBuildingContinueBuildingAfterErrors=YES build "${PKG_ARGS[@]}" \
   -configuration Release -destination 'generic/platform=macOS' -jobs 2 \
   -skipPackagePluginValidation -skipMacroValidation \
-  'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
+  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
 run_phase architecture 1 "$OUT/architectures.log" /usr/bin/lipo -archs \
   "$DERIVED/Build/Products/Release/VoiceInk.app/Contents/MacOS/VoiceInk"
 PHASE=source-check
@@ -124,5 +124,4 @@ git status --porcelain --untracked-files=all > "$OUT/source-after.log"
 [[ ! -s $OUT/source-after.log ]] || fail 'source changed during compile'
 [[ $(git rev-parse HEAD) == "$COMMIT" ]] || fail 'checkout HEAD changed during compile'
 PHASE=complete
-# The exit helper requires zero genuine compiler errors, BUILD SUCCEEDED and both
-# actual lipo architectures. Any missing/failed evidence makes this invocation fail.
+# The exit helper requires zero compiler errors, BUILD SUCCEEDED and exactly arm64 from lipo.

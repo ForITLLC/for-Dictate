@@ -67,7 +67,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.write(name, json.dumps(value, ensure_ascii=False))
 
     def write_success(self):
-        self.write("SOURCE.txt", "ForIT Dictate {} ({})\nBuilt from: https://github.com/ForITLLC/for-Dictate/commit/{}\n".format(self.version, self.build, self.commit))
+        self.write("SOURCE.txt", f"ForIT Dictate {self.version} ({self.build})\n"
+                   "App architecture: arm64\nVoiceInkRefineXPC architecture: arm64\n"
+                   f"Built from: https://github.com/ForITLLC/for-Dictate/commit/{self.commit}\n")
         self.write_json("Package.resolved", {"version": 3, "pins": []})
         for name in ("codesign.txt", "spctl-app.txt", "spctl-dmg.txt"):
             self.write(name, "synthetic assessment only\n")

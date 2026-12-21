@@ -96,6 +96,9 @@ elif name == "basename" and len(args) == 1:
     print(owned(args[0]).name)
 elif name == "uname" and args == ["-s"]:
     print("Darwin")
+elif name == "sysctl" and args == ["-n", "hw.optional.arm64"]:
+    print(cfg.get("arm64", "1"))
+    raise SystemExit(cfg.get("sysctl_status", 0))
 elif name == "shasum":
     if args[:3] == ["-a", "256", "-c"] and len(args) == 4:
         receipt = owned(args[3]).read_text()
@@ -276,7 +279,7 @@ class InstallContractTests(unittest.TestCase):
         self.scan_installer(self.relocated(NEUTRAL_ROOT))
         self.installer.write_text(adjusted)
         commands = {
-            "dirname", "basename", "uname", "shasum", "codesign", "spctl", "xcrun", "pgrep", "hdiutil", "ditto", "mv",
+            "dirname", "basename", "uname", "sysctl", "shasum", "codesign", "spctl", "xcrun", "pgrep", "hdiutil", "ditto", "mv",
             "mktemp", "mkdir", "rm", "rmdir", "cmp", "wc", "grep", "PlistBuddy", "lsregister",
             "ssh", "scp", "curl", "wget", "security", "xcodebuild", "swift", "osascript", "pkill", "killall", "open", "launchctl",
         }
@@ -366,6 +369,14 @@ class InstallContractTests(unittest.TestCase):
         value = plistlib.loads(path.read_bytes())
         value.update(changes)
         path.write_bytes(plistlib.dumps(value))
+
+    def test_intel_or_unknown_hardware_refuses_before_opening_dmg(self):
+        for case in ({"arm64": "0"}, {"arm64": ""}, {"sysctl_status": 1}):
+            with self.subTest(case=case):
+                self.config = case
+                result, records = self.refused_without_install_mutation()
+                self.assertIn("Apple silicon", result.stderr)
+                self.assertEqual([row["command"] for row in records], ["sysctl"])
 
     def test_checksum_missing_wrong_target_mismatch_and_extra_records_refuse(self):
         valid = self.checksum.read_text()

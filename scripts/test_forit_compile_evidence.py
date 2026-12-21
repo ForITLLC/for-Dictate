@@ -32,7 +32,7 @@ class CompileEvidenceTests(unittest.TestCase):
         logs = {"toolchain.log": "build-slot synthetic fixture\nXcode 27.2\nBuild version SYNTHETIC\n",
                 "sdk.log": "27.2\n", "whisper.log": "synthetic dependency fixture\n",
                 "resolve.log": "synthetic exact-pin fixture\n", "xcodebuild.log": "** BUILD SUCCEEDED **\n",
-                "architectures.log": "x86_64 arm64\n", "source-before.log": "", "source-after.log": "",
+                "architectures.log": "arm64\n", "source-before.log": "", "source-after.log": "",
                 "Package.resolved.log": '{"pins":[]}\n',
                 "phases.log": "".join(f"{phase}\t0\tfalse\n" for phase in EVIDENCE.REQUIRED_PHASES)}
         for name, text in logs.items():
@@ -47,12 +47,18 @@ class CompileEvidenceTests(unittest.TestCase):
     def result(self, exit_code=0, phase="complete"):
         return EVIDENCE.receipt(self.root, "a" * 40, exit_code, "2026-11-10T00:00:00Z", phase)
 
-    def testSyntheticControlRequiresBothArchitecturesAndStableInputs(self):
-        self.assertEqual(self.result()["status"], "PASS")
-        (self.output / "architectures.log").write_text("arm64\n")
+    def testOnlyArm64IsAccepted(self):
         result = self.result()
-        self.assertEqual(result["status"], "FAIL")
-        self.assertTrue(any("lipo" in problem for problem in result["problems"]))
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["expectedArchitectures"], ["arm64"])
+        self.assertEqual(result["binary"]["architectures"], ["arm64"])
+        for archs in ("x86_64", "x86_64 arm64", "arm64 x86_64", "arm64 arm64", ""):
+            with self.subTest(archs=archs):
+                (self.output / "architectures.log").write_text(archs + "\n")
+                result = self.result()
+                self.assertEqual(result["status"], "FAIL")
+                self.assertEqual(result["adapterExit"], 1)
+                self.assertTrue(any("lipo" in problem for problem in result["problems"]))
 
     def testZeroExitCannotHideCompilerErrorsAmongWarnings(self):
         (self.output / "xcodebuild.log").write_text(
