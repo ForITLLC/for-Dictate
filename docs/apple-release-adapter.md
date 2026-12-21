@@ -27,8 +27,12 @@ serves private delivery only. Its commits are never an app's source commit and
 nothing from it is pushed to the public fork. Keep the private DMG out of both
 repositories.
 
-Plan each job first. Use the exact PR head for qualification, then verify the
-merged source and use its full SHA for release. Supply the intended positive
+Plan each job first. Open a pull request and wait for the project's Forgejo
+checks to pass before merging it into `main`. After the merge, run the native
+check on the current Forgejo `main` tips of `for-Dictate` and `for-Dictate-build`.
+If the check fails, fix it in another pull request. Once it passes, use the
+full SHA of the checked `for-Dictate` commit for release. Neither a plan nor
+an unsigned check authorizes signing or delivery. Supply the intended positive
 build number even for the unsigned check. The check reserves no number.
 
 ```sh
