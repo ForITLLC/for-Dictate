@@ -21,6 +21,8 @@ Builds are signed with ForIT's Developer ID (team UUSSWWML2A), notarized by Appl
 
 ## Install
 
+ForIT Dictate requires a Mac with Apple silicon and macOS 15.0 or later.
+
 Get the original DMG, its matching `.dmg.sha256` file and verified release receipt
 from the maintained Mini release (ForIT staff only). Keep the two files together.
 Finish any active dictation and close the app through the device owner's normal

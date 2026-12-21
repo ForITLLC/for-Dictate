@@ -267,6 +267,9 @@ Sparkle feed; deepest-first nested signing followed by hardened-runtime app
 signing; strict signature/team and entitlements; app notarization Accepted,
 stapling/validation and Gatekeeper assessment; signed DMG with the same independent
 notarization/stapling/assessment; final DMG SHA-256 and public source attribution.
+Before signing, the release script checks that `lipo -archs` reports only
+`arm64` for both the app and VoiceInkRefineXPC. The receipt retains both
+results in `SOURCE.txt`.
 The native checks use the same ForITCommon revision as the app package lock.
 
 The core's exit trap emits `build/forit-release/release-evidence.log`: a structured
@@ -304,8 +307,10 @@ term count with Support. Keep publication contents private.
 
 `/bin/bash scripts/forit-mini-compile.sh` (or `--plan`) only prints a plan. The
 registered, exact-source `macos-compile` route runs it with `--execute` in
-the existing slot/Common job, using Xcode 27.2 Release, both arm64 and x86_64,
-the committed package lock/netrc resolver and existing pinned Whisper helper.
+the existing slot/Common job, using Xcode 27.2 Release, the committed package
+lock/netrc resolver and the pinned Whisper helper. ForIT Dictate builds only
+for Apple silicon (`arm64`) because Cohere Metal uses `Float16`, which Swift
+does not support on Intel Macs.
 It allocates no build number and performs no signing, packaging, install or app
 launch. It requests error continuation with the installed IDEFoundation setting
 `-IDEBuildingContinueBuildingAfterErrors=YES`; a read-only Xcode27.2/27B52 probe

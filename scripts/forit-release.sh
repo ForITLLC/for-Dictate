@@ -213,6 +213,7 @@ xcodebuild_within 90 "$OUT/xcodebuild.log" build \
   -skipPackagePluginValidation \
   -skipMacroValidation \
   -jobs 2 \
+  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY= \
@@ -259,6 +260,20 @@ changes=$(git status --porcelain --untracked-files=all -- . ":(exclude)$RESOLVED
 cmp -s "$RESOLVED" "$OUT/Package.resolved" || fail 'resolved pins changed after preparation'
 [[ -s "$APP/Contents/Resources/ForITCompanyDictionaryCapability.plist" ]] || fail 'missing dictionary resource'
 [[ $(plist CFBundleIdentifier) == "$BUNDLE_ID" && $(plist CFBundleVersion) == "$BUILD" ]] || fail 'app changed between stages'
+
+# Inspect both staged executables before signing anything.
+require_arm64() {
+  local bundle=$1 executable archs
+  executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist") \
+    || fail "cannot read executable name for ${bundle##*/}"
+  [[ -n $executable && $executable != */* ]] || fail "invalid executable name for ${bundle##*/}"
+  archs=$(/usr/bin/lipo -archs "$bundle/Contents/MacOS/$executable") \
+    || fail "cannot inspect $executable architectures"
+  [[ $archs == arm64 ]] || fail "$executable must be arm64 only (found $archs)"
+  printf '%s\n' "$archs"
+}
+APP_ARCH=$(require_arm64 "$APP")
+REFINE_ARCH=$(require_arm64 "$APP/Contents/XPCServices/VoiceInkRefineXPC.xpc")
 
 # --- Sign every nested piece of code, deepest first, then the app. ---
 sign() {
@@ -340,6 +355,8 @@ mv "$DMG" "$OUT/$BASENAME.dmg"
 cat > "$OUT/SOURCE.txt" <<EOF
 $APP_NAME $VERSION ($BUILD)
 Bundle identifier: $BUNDLE_ID
+App architecture: $APP_ARCH
+VoiceInkRefineXPC architecture: $REFINE_ARCH
 Built from: $PUBLIC_REPO/commit/$COMMIT
 License: GNU General Public License v3.0 (LICENSE). ForIT Dictate is ForIT's build of VoiceInk by
 Prakash Joshi Pax (https://github.com/Beingpax/VoiceInk). The complete source for this build, including this

@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS 15.0 or later
+- A Mac with Apple silicon running macOS 15.0 or later
 - Xcode with Swift 6.2 or later and Command Line Tools
 - Git
 

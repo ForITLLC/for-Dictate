@@ -17,6 +17,8 @@ export LC_ALL=C
 
 fail() { echo "forit-install: $*" >&2; exit 1; }
 [[ $# == 1 ]] || fail "supply exactly one release DMG"
+arm64=$(sysctl -n hw.optional.arm64 2>/dev/null) || fail "cannot verify Apple silicon support"
+[[ $arm64 == 1 ]] || fail "ForIT Dictate requires a Mac with Apple silicon"
 [[ -f $DMG && ! -L $DMG ]] || fail "DMG must be a regular file, not a symlink"
 DMG=$(cd "$(dirname "$DMG")" && printf '%s/%s' "$PWD" "$(basename "$DMG")")
 DMG_NAME=$(basename "$DMG")
