@@ -413,6 +413,17 @@ final class RecordingVocabularyTests: XCTestCase {
         enum SimulatedTimeout: Error { case expired }
         service.setCompanySnapshot(try company("Next Company"), validUntil: .distantFuture)
         let next = RecordingVocabulary(savedSnapshot: cache.snapshot)
+        var omittedAttempts = 0
+        _ = try await next.sendChatRequest(instructions: "edit", contextAndTranscript: original,
+                                           includeVocabulary: false, retryAfter: { $0 is SimulatedTimeout }) { request in
+            omittedAttempts += 1
+            XCTAssertEqual(request.userMessage, original)
+            XCTAssertNil(request.companyVocabulary)
+            if omittedAttempts == 1 { throw SimulatedTimeout.expired }
+            return "Edited."
+        }
+        XCTAssertEqual(omittedAttempts, 2)
+
         var attempts = 0
         let (reply, retry) = try await next.sendChatRequest(instructions: "edit", contextAndTranscript: original,
                                                             retryAfter: { $0 is SimulatedTimeout }) { request in

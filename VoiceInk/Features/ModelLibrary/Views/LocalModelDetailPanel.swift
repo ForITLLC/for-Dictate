@@ -203,6 +203,9 @@ struct LocalModelDetailPanel: View {
             CatalogGhostButton(title: "Cancel", action: cancelDownload)
         case .downloaded:
             HStack(spacing: 6) {
+                if refineService?.needsUpdate == true {
+                    CatalogRowButton(title: "Upgrade", action: download)
+                }
                 CatalogGhostButton(title: "Finder", systemImage: "folder", action: showInFinder)
                     .help("Show in Finder")
                 CatalogGhostButton(title: "Delete", systemImage: "trash", isDestructive: true, action: onDelete)
@@ -243,7 +246,7 @@ struct LocalModelDetailPanel: View {
     }
 
     private var refineErrorNote: String? {
-        guard state == .notDownloaded else { return nil }
+        guard state == .notDownloaded || refineService?.needsUpdate == true else { return nil }
         return refineService?.downloadError
     }
 
@@ -283,7 +286,9 @@ struct LocalModelDetailPanel: View {
             case .refine(let model):
                 infoRow("Purpose", systemImage: "sparkles", value: String(localized: "Enhancement"))
                 Divider()
-                infoRow("Languages", systemImage: "globe", value: Self.languageList(model.languageCodes))
+                // The installed V1 remains English-only until the user chooses Upgrade.
+                let languages = model == .v1 && refineService?.needsUpdate == true ? ["en"] : model.languageCodes
+                infoRow("Languages", systemImage: "globe", value: Self.languageList(languages))
             }
             Divider()
             infoRow("Runs on", systemImage: "lock.shield", value: String(localized: "This Mac, privately"))

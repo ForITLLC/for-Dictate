@@ -48,6 +48,7 @@ enum LayerMotion {
     }
 
     /// Layers created by hand start at 1x; Apple asks apps to match them to the screen they are drawn on.
+    @MainActor
     static func matchBackingScale(of layers: [CALayer], in view: NSView) {
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         withoutActions { layers.forEach { $0.contentsScale = scale } }
