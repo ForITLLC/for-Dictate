@@ -275,6 +275,27 @@ def cells():
     return result
 
 
+def valid_accessibility(evidence):
+    """A window with only its chrome cannot establish a successful capture."""
+    nodes = evidence.get("hierarchy")
+    trace = evidence.get("accessibility")
+    window = evidence.get("windowNumber")
+    if (type(window) is not int or not isinstance(nodes, list) or not 1 <= len(nodes) <= 4000
+            or not isinstance(trace, dict) or not isinstance(trace.get("samples"), list)):
+        return False
+    samples = trace["samples"]
+    if not 2 <= len(samples) <= 5 or not all(isinstance(sample, dict) for sample in samples):
+        return False
+    first = next((sample.get("step") for sample in samples
+                  if type(sample.get("identifiedNodes")) is int and sample["identifiedNodes"] > 0), None)
+    return (bool(first) and trace.get("firstIdentified") == first
+            and samples[-1].get("step") == "final" and samples[-1].get("statusFound") is True
+            and all(isinstance(node, dict) and isinstance(node.get("class"), str)
+                    and 1 <= len(node["class"]) <= 128 for node in nodes)
+            and any(node.get("window") == window and node.get("identifier") == "dictate.companyDictionary.status"
+                    for node in nodes))
+
+
 def cell_path(fixture, appearance, size):
     """One cell's directory, relative to the artifact folder and inside the archive."""
     chosen = {"{mode}": fixture, "{appearance}": appearance, "{window}": size}
@@ -637,7 +658,8 @@ def main():
                     or evidence.get("productionView") != "DictionaryLandingView/CompanyDictionaryView"
                     or evidence.get("schema") != RESULTS["cell"]["schema"] or evidence.get("fixture") != fixture
                     or evidence.get("fixtureVersion") != FIXTURE["version"]
-                    or not set(RESULTS["cell"]["keys"]) <= set(evidence)):
+                    or not set(RESULTS["cell"]["keys"]) <= set(evidence)
+                    or not valid_accessibility(evidence)):
                 raise RuntimeError(f"Native identity/isolation mismatch for {name}")
             model = expected_model(fixture)
             reported = [evidence.get("modelState"), evidence.get("expectedModelState")]
