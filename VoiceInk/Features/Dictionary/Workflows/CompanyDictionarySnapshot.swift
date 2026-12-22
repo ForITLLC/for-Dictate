@@ -89,8 +89,9 @@ struct CompanyDictionarySnapshot: Decodable, Equatable, Sendable {
     }
 }
 
-/// The product route deliberately publishes only spellings. It has no per-person IDs,
-/// categories or annotations. Never synthesize access or matcher rights from their absence.
+/// The product route publishes spellings and, for each term, whether it is a product name.
+/// It has no per-person IDs or annotations. A missing or any other `kind` is never treated
+/// as a product, so a feed without the field keeps its meaning.
 struct SupportDictionaryPublication: Decodable, Equatable, Sendable {
     let version: String
     let terms: [Term]
@@ -102,18 +103,20 @@ struct SupportDictionaryPublication: Decodable, Equatable, Sendable {
         let canonicalSpelling: String
         let spokenForms: [String]
         let observedSpokenForms: [String]
+        let isProduct: Bool
 
         private enum Fields: String, CodingKey, CaseIterable {
             case canonicalSpelling = "canonical_spelling", spokenForms = "spoken_forms"
-            case observedSpokenForms = "observed_spoken_forms"
+            case observedSpokenForms = "observed_spoken_forms", kind
         }
 
         init(from decoder: Decoder) throws {
-            try SupportDictionaryPublication.checkKeys(decoder, Fields.self)
+            try SupportDictionaryPublication.checkKeys(decoder, Fields.self, optional: [.kind])
             let values = try decoder.container(keyedBy: Fields.self)
             canonicalSpelling = try values.decode(String.self, forKey: .canonicalSpelling)
             spokenForms = try values.decode([String].self, forKey: .spokenForms)
             let observed = try values.decode([String].self, forKey: .observedSpokenForms)
+            isProduct = (try? values.decode(String.self, forKey: .kind)) == CompanyDictionarySnapshot.Term.Kind.product.rawValue
             let keys = spokenForms.map(CompanyDictionaryValidation.normalized)
             let measured = Set(observed.map(CompanyDictionaryValidation.normalized))
             guard CompanyDictionaryValidation.text(canonicalSpelling, limit: 100), spokenForms.count <= 12,
@@ -170,9 +173,11 @@ struct SupportDictionaryPublication: Decodable, Equatable, Sendable {
         init?(intValue: Int) { return nil }
     }
 
-    private static func checkKeys<Key: CodingKey & CaseIterable>(_ decoder: Decoder, _: Key.Type) throws {
-        let keys = try decoder.container(keyedBy: FieldName.self).allKeys.map(\.stringValue)
-        guard Set(keys) == Set(Key.allCases.map(\.stringValue)) else { throw CompanyDictionaryValidation.invalid(decoder) }
+    private static func checkKeys<Key: CodingKey & CaseIterable>(_ decoder: Decoder, _: Key.Type,
+                                                                 optional: [Key] = []) throws {
+        let keys = Set(try decoder.container(keyedBy: FieldName.self).allKeys.map(\.stringValue))
+        guard keys.union(optional.map(\.stringValue)) == Set(Key.allCases.map(\.stringValue))
+        else { throw CompanyDictionaryValidation.invalid(decoder) }
     }
 }
 

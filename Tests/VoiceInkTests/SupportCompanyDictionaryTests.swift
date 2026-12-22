@@ -368,7 +368,7 @@ final class SupportCompanyDictionaryTests: XCTestCase {
     func testPartialEditableInactiveAndConflictingRepresentationsFailClosed() async throws {
         let feed = Feed()
         for invalid in [
-            try response("InvalidExample", metadata: ["kind": "person"]), try response("InvalidExample", metadata: ["is_active": false]),
+            try response("InvalidExample", metadata: ["meaning": "note"]), try response("InvalidExample", metadata: ["is_active": false]),
             try response("ChangedContent"), CompanyDictionaryHTTPResponse(status: 304, headers: [:], body: Data()),
             .init(status: 200, headers: [:], body: Data("partial".utf8))
         ] {
@@ -538,5 +538,32 @@ final class SupportCompanyDictionaryTests: XCTestCase {
             from: response("Example", metadata: ["observed_spoken_forms": ["unregistered"]]).body))
         let projection = try XCTUnwrap(CompanyVocabularyProjection(publication: first, validUntil: .distantFuture))
         XCTAssertNil(projection.terms.first?.kind)
+    }
+
+    private func companyRules(_ spelling: String, kind: Any?) throws -> CompanySpellingRules {
+        let publication = try JSONDecoder().decode(SupportDictionaryPublication.self,
+            from: response(spelling, metadata: kind.map { ["kind": $0] } ?? [:]).body)
+        let company = try XCTUnwrap(CompanyVocabularyProjection(publication: publication, validUntil: .distantFuture))
+        return SharedVocabularyResolver.resolve(catalog: try SharedVocabularyCatalog(revision: 1, terms: []),
+                                                preferences: .init(), personalWords: [], company: company)
+            .companyRules(at: Date())
+    }
+
+    func testProductKindEnablesOnlyExplicitApplicationNaming() throws {
+        let rules = try companyRules("Blorptask", kind: "product")
+        XCTAssertEqual(rules.correct("Open the app called blorptask."), "Open the app called Blorptask.")
+        XCTAssertEqual(rules.correct("We should blorptask later."), "We should blorptask later.")
+    }
+
+    func testTermPersonMissingAndUnknownKindsKeepTheSameSpellingRules() throws {
+        for spelling in ["Blorptask", "Quillan Vexley", "ZorbNet"] {
+            let missing = try companyRules(spelling, kind: nil)
+            for kind: Any in ["term", "person", "PRODUCT", "gadget", "", 7, NSNull()] {
+                XCTAssertEqual(try companyRules(spelling, kind: kind), missing, "\(kind)")
+            }
+            XCTAssertNotEqual(try companyRules(spelling, kind: "product"), missing)
+        }
+        XCTAssertEqual(try companyRules("Blorptask", kind: nil).correct("Open the app called blorptask."),
+                       "Open the app called blorptask.")
     }
 }
