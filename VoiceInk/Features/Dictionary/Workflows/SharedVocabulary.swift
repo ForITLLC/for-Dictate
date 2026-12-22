@@ -305,7 +305,7 @@ struct CompanyVocabularyProjection: Equatable, Sendable {
         guard let publication, let validUntil, validUntil.timeIntervalSinceReferenceDate.isFinite else { return nil }
         terms = publication.terms.compactMap {
             Term(id: $0.id, canonical: $0.canonicalSpelling, spoken: $0.spokenForms,
-                 observed: $0.observedSpokenForms, kind: nil)
+                 observed: $0.observedSpokenForms, kind: $0.isProduct ? .product : nil)
         }
         self.validUntil = validUntil
         self.lease = lease
