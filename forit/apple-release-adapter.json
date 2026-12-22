@@ -38,7 +38,7 @@
   },
   "existingSlot": "/Users/Shared/ci-runner/ci-runner-job-slot.sh",
   "existingGate": "/Users/Shared/forit-gate/mini-gate.sh",
-  "nativeTests": 220,
+  "nativeTests": 222,
   "nativeTestsExecutedDuringPreparation": 0,
   "channel": "Developer ID notarized DMG; --upload is rejected",
   "receipt": "build/forit-release/release-evidence.log",

@@ -3,7 +3,7 @@
 # base into the PR head: the base's scripts and suites are still present, shell
 # syntax of the release scripts, and the script test suites, which use invented
 # fixtures only. Unprivileged: read-only contents, no secrets, no artifacts, no
-# signing, no deployment. The 220 native Swift checks stay on the Mini route.
+# signing, no deployment. The 222 native Swift checks stay on the Mini route.
 # Item 8616: these steps live only here; the shared planner's copy and its
 # runner files under .forit-build are gone.
 name: Project checks
