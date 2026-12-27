@@ -15,31 +15,57 @@ final class DictateStatusIconTests: XCTestCase {
     }
 
     func testTheRestingSymbolIsASingleColourTemplateWaveform() throws {
-        XCTAssertEqual(DictateStatusIcon.restingSymbol, "waveform")
-        XCTAssertNotNil(NSImage(systemSymbolName: DictateStatusIcon.restingSymbol, accessibilityDescription: nil),
+        XCTAssertEqual(DictateStatusIcon.symbolName, "waveform")
+        XCTAssertNotNil(NSImage(systemSymbolName: DictateStatusIcon.symbolName, accessibilityDescription: nil),
                         "The oldest supported macOS must have the symbol.")
-        let image = DictateStatusIcon.image(for: .idle)
-        XCTAssertTrue(image.isTemplate, "The menu bar colours a template image for light and dark.")
-        XCTAssertEqual(DictateStatusIcon.renderingMode(for: .idle), .template,
-                       "SwiftUI would otherwise draw the template black on a dark menu bar.")
-        XCTAssertEqual(image.size, DictateStatusIcon.size)
-        XCTAssertEqual(image.accessibilityDescription, "ForIT Dictate")
-        for scale in [1, 2] {
-            let pixels = try rasterize(image, scale: scale)
-            var inked = 0
-            for y in 0..<pixels.pixelsHigh {
-                for x in 0..<pixels.pixelsWide {
-                    guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                          color.alphaComponent > 0.5 else { continue }
-                    inked += 1
-                    XCTAssertLessThan(max(color.redComponent, color.greenComponent, color.blueComponent), 0.1,
-                                      "One colour only: no logo colours and no edge.")
-                    XCTAssertTrue((1..<pixels.pixelsWide - 1).contains(x) && (1..<pixels.pixelsHigh - 1).contains(y),
-                                  "The waveform must not be cut off.")
+        try assertMenuBarColoursIt(.idle)
+    }
+
+    func testStartingAndProcessingAlsoTakeTheMenuBarColour() throws {
+        try assertMenuBarColoursIt(.starting)
+        try assertMenuBarColoursIt(.processing)
+    }
+
+    func testRecordingIsRedAllOver() throws {
+        let image = DictateStatusIcon.image(for: .recording)
+        XCTAssertFalse(image.isTemplate, "Template tint would erase the recording colour.")
+        XCTAssertEqual(DictateStatusIcon.renderingMode(for: .recording), .original)
+        try assertEveryInkedPixel(of: image, "Red only: no white logo and no dark edge.") {
+            $0.redComponent > 0.7 && $0.greenComponent < 0.4 && $0.blueComponent < 0.4
+        }
+    }
+
+    /// Fails when a logo, or anything else beside the waveform, is drawn in any state.
+    func testEveryStateIsTheWaveformAndNothingElseBesideItsMark() throws {
+        let symbol = try XCTUnwrap(NSImage(systemSymbolName: DictateStatusIcon.symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(DictateStatusIcon.symbolConfiguration))
+        var marks: [DictateStatusAppearance: [Bool]] = [:]
+        for appearance in DictateStatusAppearance.allCases {
+            let area = appearance == .idle ? NSRect(origin: .zero, size: DictateStatusIcon.size) : DictateStatusIcon.workingArea
+            let waveform = NSImage(size: DictateStatusIcon.size, flipped: false) { _ in
+                symbol.draw(in: DictateStatusIcon.place(symbol.size, in: area))
+                return true
+            }
+            let expected = try rasterize(waveform, scale: 2)
+            let drawn = try rasterize(DictateStatusIcon.image(for: appearance), scale: 2)
+            var different = 0
+            var mark: [Bool] = []
+            for y in 0..<drawn.pixelsHigh {
+                for x in 0..<drawn.pixelsWide {
+                    let alpha = drawn.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                    if x < Int(area.maxX * 2) {
+                        if abs(alpha - (expected.colorAt(x: x, y: y)?.alphaComponent ?? 0)) > 0.1 { different += 1 }
+                    } else {
+                        mark.append(alpha > 0.5)
+                    }
                 }
             }
-            XCTAssertGreaterThan(inked, 8, "A valid image container must not hide a blank symbol.")
+            XCTAssertEqual(different, 0, "\(appearance.rawValue) draws something besides the waveform.")
+            marks[appearance] = mark
+            if appearance != .idle { XCTAssertTrue(mark.contains(true), "\(appearance.rawValue) has no mark.") }
         }
+        // By shape, so the states can be told apart without seeing colour.
+        XCTAssertEqual(Set(marks.values).count, 4)
     }
 
     func testTooltipAndVoiceOverStartWithTheAppName() {
@@ -66,61 +92,31 @@ final class DictateStatusIconTests: XCTestCase {
         XCTAssertNil(other.toolTip, "Only the menu bar item is named.")
     }
 
-    func testEveryWorkingStateIsColoredSizedAndAccessible() throws {
-        for appearance in DictateStatusAppearance.allCases where appearance != .idle {
-            let image = DictateStatusIcon.image(for: appearance)
-            XCTAssertFalse(image.isTemplate, "Template tint would erase the recording colour.")
-            XCTAssertEqual(DictateStatusIcon.renderingMode(for: appearance), .original)
-            XCTAssertEqual(image.size, NSSize(width: 24, height: 18))
-            XCTAssertEqual(image.accessibilityDescription, "ForIT Dictate")
-            for scale in [1, 2] {
-                let pixels = try rasterize(image, scale: scale)
-                var visiblePixels = 0
-                var redPixels = 0
-                var neutralPixels = 0
-                var palette: [String: Int] = [:]
-                for y in 0..<pixels.pixelsHigh {
-                    for x in 0..<pixels.pixelsWide {
-                        if (pixels.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0 {
-                            visiblePixels += 1
-                        }
-                        if let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                           color.alphaComponent > 0.9 {
-                            let rgb = String(format: "%02X%02X%02X", Int((color.redComponent * 255).rounded()),
-                                             Int((color.greenComponent * 255).rounded()), Int((color.blueComponent * 255).rounded()))
-                            palette[rgb, default: 0] += 1
-                            // Measure red chroma after coverage/keyline blending,
-                            // excluding the separate recording-state dot.
-                            if x < 18 * scale, color.redComponent > 0.45,
-                               color.greenComponent < color.redComponent * 0.7,
-                               color.blueComponent < color.redComponent * 0.7 {
-                                redPixels += 1
-                            }
-                            // Thin neutral strokes blend with the navy keyline at
-                            // 1x. Check a bright achromatic result, not opaque pure
-                            // white that a subpixel-sized stroke cannot guarantee.
-                            let components = [color.redComponent, color.greenComponent, color.blueComponent]
-                            if components.min()! > 0.5, components.max()! - components.min()! < 0.1 {
-                                neutralPixels += 1
-                            }
-                        }
-                    }
-                }
-                XCTAssertGreaterThan(visiblePixels, 0, "A valid image container must not hide a blank glyph.")
-                if (appearance != .recording && neutralPixels <= 8)
-                    || (appearance == .recording && redPixels <= 8) {
-                    let common = palette.sorted { $0.value > $1.value }.prefix(8)
-                    print("FORIT_ICON_NEUTRAL_DIAGNOSTIC \(appearance.rawValue)@\(scale)x: \(common)")
-                    let png = try XCTUnwrap(pixels.representation(using: .png, properties: [:]))
-                    print("FORIT_ICON_FAILED_PNG \(appearance.rawValue)@\(scale)x: \(png.base64EncodedString())")
-                }
-                if appearance == .recording {
-                    XCTAssertGreaterThan(redPixels, 8, "Recording must turn the main glyph red, excluding its separate dot.")
-                } else {
-                    XCTAssertEqual(redPixels, 0, "Preparing and processing must not claim live recording.")
-                    XCTAssertGreaterThan(neutralPixels, 8, "The ForIT mark and waveform stay neutral.")
+    private func assertMenuBarColoursIt(_ appearance: DictateStatusAppearance) throws {
+        let image = DictateStatusIcon.image(for: appearance)
+        XCTAssertTrue(image.isTemplate, "The menu bar colours a template image for light and dark.")
+        XCTAssertEqual(DictateStatusIcon.renderingMode(for: appearance), .template,
+                       "SwiftUI would otherwise draw the template black on a dark menu bar.")
+        try assertEveryInkedPixel(of: image, "One colour only: no logo colours and no edge.") {
+            max($0.redComponent, $0.greenComponent, $0.blueComponent) < 0.1
+        }
+    }
+
+    private func assertEveryInkedPixel(of image: NSImage, _ message: String, _ matches: (NSColor) -> Bool) throws {
+        XCTAssertEqual(image.size, NSSize(width: 24, height: 18))
+        XCTAssertEqual(image.accessibilityDescription, "ForIT Dictate")
+        for scale in [1, 2] {
+            let pixels = try rasterize(image, scale: scale)
+            var inked = 0
+            for y in 0..<pixels.pixelsHigh {
+                for x in 0..<pixels.pixelsWide {
+                    guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.5 else { continue }
+                    inked += 1
+                    XCTAssertTrue(matches(color), message)
                 }
             }
+            XCTAssertGreaterThan(inked, 8, "A valid image container must not hide a blank symbol.")
         }
     }
 
@@ -152,9 +148,13 @@ final class DictateStatusIconTests: XCTestCase {
     private func asMenuBarDraws(_ image: NSImage, ink: NSColor) -> NSImage {
         guard image.isTemplate else { return image }
         return NSImage(size: image.size, flipped: false) { rect in
+            // A layer of its own, so that the ink colours the symbol and not the background.
+            let context = NSGraphicsContext.current?.cgContext
+            context?.beginTransparencyLayer(auxiliaryInfo: nil)
             image.draw(in: rect)
             ink.setFill()
             rect.fill(using: .sourceAtop)
+            context?.endTransparencyLayer()
             return true
         }
     }

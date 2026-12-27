@@ -1,5 +1,5 @@
 {
-  "expectedTestCount": 225,
+  "expectedTestCount": 227,
   "sources": [
     "VoiceInk/Features/History/Models/HistorySuccessPolicy.swift",
     "VoiceInk/Features/History/Integrations/TinycastHistorySnapshot.swift",
@@ -17,7 +17,6 @@
     "VoiceInk/Features/Recording/Processing/RecordedInputSignal.swift",
     "VoiceInk/Core/Recording/RecordingState.swift",
     "VoiceInk/App/MenuBar/DictateStatusIcon.swift",
-    "VoiceInk/App/MenuBar/DictateGlyphAsset.swift",
     "VoiceInk/Features/Shortcuts/Models/Shortcut.swift",
     "VoiceInk/Features/Shortcuts/Models/LegacyKeyboardShortcut.swift",
     "VoiceInk/Features/Settings/Diagnostics/DictateLocalDiagnostics.swift",
