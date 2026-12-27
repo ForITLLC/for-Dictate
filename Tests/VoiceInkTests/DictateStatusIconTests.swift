@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import VoiceInk
 
@@ -13,12 +14,64 @@ final class DictateStatusIconTests: XCTestCase {
         }
     }
 
-    func testEveryStateIsColoredSizedAndAccessible() throws {
+    func testTheRestingSymbolIsASingleColourTemplateWaveform() throws {
+        XCTAssertEqual(DictateStatusIcon.restingSymbol, "waveform")
+        XCTAssertNotNil(NSImage(systemSymbolName: DictateStatusIcon.restingSymbol, accessibilityDescription: nil),
+                        "The oldest supported macOS must have the symbol.")
+        let image = DictateStatusIcon.image(for: .idle)
+        XCTAssertTrue(image.isTemplate, "The menu bar colours a template image for light and dark.")
+        XCTAssertEqual(DictateStatusIcon.renderingMode(for: .idle), .template,
+                       "SwiftUI would otherwise draw the template black on a dark menu bar.")
+        XCTAssertEqual(image.size, DictateStatusIcon.size)
+        XCTAssertEqual(image.accessibilityDescription, "ForIT Dictate")
+        for scale in [1, 2] {
+            let pixels = try rasterize(image, scale: scale)
+            var inked = 0
+            for y in 0..<pixels.pixelsHigh {
+                for x in 0..<pixels.pixelsWide {
+                    guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.5 else { continue }
+                    inked += 1
+                    XCTAssertLessThan(max(color.redComponent, color.greenComponent, color.blueComponent), 0.1,
+                                      "One colour only: no logo colours and no edge.")
+                    XCTAssertTrue((1..<pixels.pixelsWide - 1).contains(x) && (1..<pixels.pixelsHigh - 1).contains(y),
+                                  "The waveform must not be cut off.")
+                }
+            }
+            XCTAssertGreaterThan(inked, 8, "A valid image container must not hide a blank symbol.")
+        }
+    }
+
+    func testTooltipAndVoiceOverStartWithTheAppName() {
+        XCTAssertEqual(DictateStatusAppearance.idle.statusText, "ForIT Dictate: Ready")
+        XCTAssertEqual(DictateStatusAppearance.starting.statusText, "ForIT Dictate: Starting microphone")
+        XCTAssertEqual(DictateStatusAppearance.recording.statusText, "ForIT Dictate: Recording")
+        XCTAssertEqual(DictateStatusAppearance.processing.statusText, "ForIT Dictate: Processing dictation")
+    }
+
+    func testTheMenuBarButtonGetsTheTooltipAndTheSpokenName() {
+        // A button in a plain view: no status item, window or running app.
+        let content = NSView()
+        let holder = NSView()
+        let button = NSStatusBarButton()
+        let other = NSButton()
+        holder.addSubview(button)
+        content.addSubview(holder)
+        content.addSubview(other)
         for appearance in DictateStatusAppearance.allCases {
+            DictateStatusIcon.name(appearance.statusText, in: [content])
+            XCTAssertEqual(button.toolTip, appearance.statusText)
+            XCTAssertEqual(button.accessibilityLabel(), appearance.statusText)
+        }
+        XCTAssertNil(other.toolTip, "Only the menu bar item is named.")
+    }
+
+    func testEveryWorkingStateIsColoredSizedAndAccessible() throws {
+        for appearance in DictateStatusAppearance.allCases where appearance != .idle {
             let image = DictateStatusIcon.image(for: appearance)
             XCTAssertFalse(image.isTemplate, "Template tint would erase the recording colour.")
+            XCTAssertEqual(DictateStatusIcon.renderingMode(for: appearance), .original)
             XCTAssertEqual(image.size, NSSize(width: 24, height: 18))
-            XCTAssertFalse(appearance.accessibilityValue.isEmpty)
             XCTAssertEqual(image.accessibilityDescription, "ForIT Dictate")
             for scale in [1, 2] {
                 let pixels = try rasterize(image, scale: scale)
@@ -65,7 +118,7 @@ final class DictateStatusIconTests: XCTestCase {
                     XCTAssertGreaterThan(redPixels, 8, "Recording must turn the main glyph red, excluding its separate dot.")
                 } else {
                     XCTAssertEqual(redPixels, 0, "Preparing and processing must not claim live recording.")
-                    XCTAssertGreaterThan(neutralPixels, 8, "The idle ForIT mark and waveform stay neutral.")
+                    XCTAssertGreaterThan(neutralPixels, 8, "The ForIT mark and waveform stay neutral.")
                 }
             }
         }
@@ -95,6 +148,17 @@ final class DictateStatusIconTests: XCTestCase {
         XCTAssertEqual(Set(data).count, 4, "Recording, preparing and processing must not look idle.")
     }
 
+    /// The menu bar draws a template image in its own colour; the coloured images stay as they are.
+    private func asMenuBarDraws(_ image: NSImage, ink: NSColor) -> NSImage {
+        guard image.isTemplate else { return image }
+        return NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            ink.setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+    }
+
     func testRenderNativeLightAndDarkSpecimens() throws {
         // Real AppKit rendering of the same production images. No app/window,
         // audio, clipboard or device capture. This is explicitly a specimen.
@@ -120,7 +184,7 @@ final class DictateStatusIconTests: XCTestCase {
                     for (index, appearance) in DictateStatusAppearance.allCases.enumerated() {
                         let x = CGFloat(20 + index * 125)
                         let target = NSRect(x: x, y: 145, width: 24, height: 18)
-                        let image = DictateStatusIcon.image(for: appearance)
+                        let image = asMenuBarDraws(DictateStatusIcon.image(for: appearance), ink: ink)
                         image.draw(in: target)
                         (appearance.rawValue as NSString).draw(at: NSPoint(x: x, y: 120), withAttributes: attributes)
                         // 2x pixels supplement the actual 24x18 point image.

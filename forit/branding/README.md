@@ -1,15 +1,16 @@
 # Dictate artwork
 
 `dictate-glyph.svg` is the editable product master for both the Dock artwork
-and the menu-bar glyph. Ben requested a different shape and colour from
+and the menu-bar glyph of a running dictation. At rest the menu bar shows a plain
+system waveform instead; see [the menu bar symbol](../../docs/menu-bar-symbol.md). Ben requested a different shape and colour from
 Squelch on November 10, 2026 (Dispatch `ba-018a751f84d3`). Squelch stays unchanged.
 
 Ben rejected the yellow/gold artwork and requested the ForIT logo on top, with
 colour changing when engaged (`ba-ee58ec51afeb`, `ba-60ba975ab71f`). The master now
 embeds the exact canonical ForIT mark above a small dictation waveform on the
-shared navy background. The menu image is neutral white with a navy keyline at
-rest and turns red only while the real engine state is recording. Starting and
-processing retain their distinct state marks. The same SVG produces the menu
+shared navy background. The menu glyph is neutral white with a navy keyline while
+Dictate starts or processes, each with its own state mark, and turns red only while
+the real engine state is recording. The same SVG produces the menu
 PDF and app icon; regenerate every derivative together.
 
 Run `scripts/render-dictate-artwork.py --output <new-directory>` on the existing

@@ -1,9 +1,12 @@
 import AppKit
+import SwiftUI
 
-/// The canonical ForIT mark above a waveform, shared with the app icon.
-/// Neutral white with a navy keyline at rest; red only during actual recording.
+/// What the menu bar item shows and says. At rest it is a plain waveform in the menu bar's own colour.
+/// While Dictate works it is the app icon's glyph with a mark for the state; red only during actual recording.
 enum DictateStatusAppearance: String, CaseIterable {
     case idle, starting, recording, processing
+
+    static let appName = "ForIT Dictate"
 
     init(recordingState: RecordingState) {
         switch recordingState {
@@ -14,7 +17,7 @@ enum DictateStatusAppearance: String, CaseIterable {
         }
     }
 
-    var accessibilityValue: String {
+    var stateText: String {
         switch self {
         case .idle: return String(localized: "Ready")
         case .starting: return String(localized: "Starting microphone")
@@ -23,11 +26,19 @@ enum DictateStatusAppearance: String, CaseIterable {
         }
     }
 
+    /// The tooltip and the VoiceOver text: the app's name first, then what it is doing.
+    var statusText: String { "\(Self.appName): \(stateText)" }
+
+    /// The resting symbol takes the menu bar's own colour. The other images carry colours that must survive.
+    var usesMenuBarColor: Bool { self == .idle }
 }
 
 @MainActor
 enum DictateStatusIcon {
+    /// Every state has the same size, so the items beside it do not move when a dictation starts.
     static let size = NSSize(width: 24, height: 18)
+    /// A system symbol since macOS 11.
+    static let restingSymbol = "waveform"
     private static let glyph = NSImage(data: DictateGlyphAsset.pdfData)!
     private static let neutral = color(DictateGlyphAsset.accentRGB)
     private static let recording = color(DictateGlyphAsset.recordingRGB)
@@ -38,8 +49,25 @@ enum DictateStatusIcon {
         Dictionary(uniqueKeysWithValues: DictateStatusAppearance.allCases.map { ($0, makeImage($0)) })
 
     static func image(for appearance: DictateStatusAppearance) -> NSImage {
-        // Every enum case is populated once from the generated master; no file or audio work.
+        // Every enum case is populated once; no file or audio work.
         images[appearance]!
+    }
+
+    /// SwiftUI draws a template image in the menu bar's colour only when the label asks for it as well.
+    static func renderingMode(for appearance: DictateStatusAppearance) -> Image.TemplateRenderingMode {
+        appearance.usesMenuBarColor ? .template : .original
+    }
+
+    /// SwiftUI's `help` does not reliably reach a menu bar item, so its AppKit button gets the text too.
+    static func name(_ text: String, in views: [NSView]) {
+        for view in views {
+            if let button = view as? NSStatusBarButton {
+                if button.toolTip != text { button.toolTip = text }
+                button.setAccessibilityLabel(text)
+            } else {
+                name(text, in: view.subviews)
+            }
+        }
     }
 
     private static func color(_ rgb: UInt32) -> NSColor {
@@ -58,7 +86,22 @@ enum DictateStatusIcon {
         }
     }
 
+    private static func makeRestingImage() -> NSImage {
+        let symbol = NSImage(systemSymbolName: restingSymbol, accessibilityDescription: nil)!
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))!
+        let image = NSImage(size: size, flipped: false) { rect in
+            symbol.draw(in: NSRect(x: (rect.width - symbol.size.width) / 2,
+                                   y: (rect.height - symbol.size.height) / 2,
+                                   width: symbol.size.width, height: symbol.size.height))
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = DictateStatusAppearance.appName
+        return image
+    }
+
     private static func makeImage(_ appearance: DictateStatusAppearance) -> NSImage {
+        if appearance.usesMenuBarColor { return makeRestingImage() }
         let ink = appearance == .recording ? recording : neutral
         let foreground = tintedGlyph(ink)
         let image = NSImage(size: size, flipped: false) { _ in
@@ -97,7 +140,29 @@ enum DictateStatusIcon {
             return true
         }
         image.isTemplate = false
-        image.accessibilityDescription = "ForIT Dictate"
+        image.accessibilityDescription = DictateStatusAppearance.appName
         return image
+    }
+}
+
+struct DictateStatusLabel: View {
+    let appearance: DictateStatusAppearance
+
+    var body: some View {
+        let text = appearance.statusText
+        Image(nsImage: DictateStatusIcon.image(for: appearance))
+            .renderingMode(DictateStatusIcon.renderingMode(for: appearance))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityIdentifier("dictate.statusItem")
+            .help(text)
+            .task(id: text) {
+                // The item can reach the menu bar shortly after its label appears.
+                for wait in [0, 300, 1000] {
+                    try? await Task.sleep(for: .milliseconds(wait))
+                    if Task.isCancelled { return }
+                    DictateStatusIcon.name(text, in: NSApplication.shared.windows.compactMap(\.contentView))
+                }
+            }
     }
 }

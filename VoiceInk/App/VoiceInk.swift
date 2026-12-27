@@ -408,14 +408,8 @@ struct VoiceInkApp: App {
                 .environmentObject(aiService)
                 .environmentObject(enhancementService)
         } label: {
-            let appearance = DictateStatusAppearance(recordingState: engine.recordingState)
-            Image(nsImage: DictateStatusIcon.image(for: appearance))
-            .renderingMode(.original)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("ForIT Dictate")
-            .accessibilityValue(appearance.accessibilityValue)
-            .accessibilityIdentifier("dictate.statusItem")
-            .background(MainWindowRequestBridge(menuBarManager: menuBarManager))
+            DictateStatusLabel(appearance: DictateStatusAppearance(recordingState: engine.recordingState))
+                .background(MainWindowRequestBridge(menuBarManager: menuBarManager))
         }
         .menuBarExtraStyle(.menu)
 
