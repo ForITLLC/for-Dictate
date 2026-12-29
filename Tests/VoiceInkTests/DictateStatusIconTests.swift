@@ -184,7 +184,7 @@ final class DictateStatusIconTests: XCTestCase {
                     for (index, appearance) in DictateStatusAppearance.allCases.enumerated() {
                         let x = CGFloat(20 + index * 125)
                         let target = NSRect(x: x, y: 145, width: 24, height: 18)
-                        let image = asMenuBarDraws(DictateStatusIcon.image(for: appearance), ink: ink)
+                        let image = self.asMenuBarDraws(DictateStatusIcon.image(for: appearance), ink: ink)
                         image.draw(in: target)
                         (appearance.rawValue as NSString).draw(at: NSPoint(x: x, y: 120), withAttributes: attributes)
                         // 2x pixels supplement the actual 24x18 point image.
