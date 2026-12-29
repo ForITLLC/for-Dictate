@@ -1,3 +1,5 @@
+> Historical design. See [DESIGN.md](../../DESIGN.md) for the current design.
+
 # Company dictionary sign-in binding
 
 Dictate uses the published ForITCommon browser sign-in and Support native-session contract. The optional Company Dictionary window is reachable from Dictionary or the shared profile menu. Opening the app restores its own saved Support session without opening a browser or changing the selected recognition engine.
