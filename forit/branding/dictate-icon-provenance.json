@@ -37,8 +37,7 @@
   "consumer": {
     "bundleIdentifier": "io.forit.dictate",
     "shippingPlatform": "macOS",
-    "appIcon": "AppIcon.appiconset",
-    "menuGlyph": "DictateGlyphAsset.swift from same SVG/PDF"
+    "appIcon": "AppIcon.appiconset"
   },
   "request": "Ben ba-ee58ec51afeb/ba-60ba975ab71f: remove yellow; ForIT logo on top, colour changes when engaged. Squelch unchanged.",
   "nativeTests": "unrun",
@@ -80,10 +79,6 @@
     "DictateGlyph.pdf": {
       "sha256": "e9d0749b8293f49e03169591ec2824e91ad108415fb424e9f03eb98a9bb3f2ed",
       "bytes": 41150
-    },
-    "DictateGlyphAsset.swift": {
-      "sha256": "3c7471288fe4c8d024dd545aa449de5556806268c3e52b7a1a332f448872e3a1",
-      "bytes": 55379
     },
     "glyph-preview.png": {
       "sha256": "f61aa658724420341f4a97f532cf7fcc3e644d4885bc4bf3fbb58931e01abfd7",

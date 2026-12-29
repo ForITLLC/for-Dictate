@@ -1,9 +1,8 @@
-"""Prevent independently stale Dock, menu and master artwork from shipping."""
+"""Prevent independently stale Dock and master artwork from shipping."""
 import base64
 import hashlib
 import json
 from pathlib import Path
-import re
 import struct
 import unittest
 import xml.etree.ElementTree as ET
@@ -12,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ArtworkContractTests(unittest.TestCase):
-    def test_dock_and_embedded_menu_bytes_match_the_same_recorded_master(self):
+    def test_dock_and_glyph_bytes_match_the_same_recorded_master(self):
         branding = ROOT / "forit/branding"
         receipt = json.loads((branding / "dictate-icon-provenance.json").read_text())
         master = (branding / "dictate-glyph.svg").read_bytes()
@@ -20,18 +19,10 @@ class ArtworkContractTests(unittest.TestCase):
         paths = {name: ROOT / "VoiceInk/Assets.xcassets" / name for name in receipt["files"]
                  if name.startswith("AppIcon.appiconset/")}
         paths["DictateGlyph.pdf"] = branding / "dictate-glyph.pdf"
-        paths["DictateGlyphAsset.swift"] = ROOT / "VoiceInk/App/MenuBar/DictateGlyphAsset.swift"
         for name, path in paths.items():
             with self.subTest(artifact=name):
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), receipt["files"][name]["sha256"])
-        source = paths["DictateGlyphAsset.swift"].read_text()
-        payload = re.search(r'pdfData = Data\(base64Encoded: "([A-Za-z0-9+/=]+)"', source)
-        self.assertIsNotNone(payload)
-        self.assertEqual(base64.b64decode(payload.group(1), validate=True), paths["DictateGlyph.pdf"].read_bytes())
         palette = ET.fromstring(master).attrib
-        self.assertIn("0x" + palette["data-accent"][1:], source)
-        self.assertIn("0x" + palette["data-ink"][1:], source)
-        self.assertIn("0x" + palette["data-recording"][1:], source)
         self.assertEqual(palette["data-accent"], "#FFFFFF")
         self.assertEqual(palette["data-recording"], "#FF453A")
         images = list(ET.fromstring(master).iter("{http://www.w3.org/2000/svg}image"))

@@ -16,7 +16,6 @@
     "VoiceInk/App/Configuration/ForITProviderPolicy.swift",
     "VoiceInk/App/Lifecycle/AppDelegate.swift",
     "VoiceInk/App/Lifecycle/ModelPrewarmService.swift",
-    "VoiceInk/App/MenuBar/DictateGlyphAsset.swift",
     "VoiceInk/App/MenuBar/DictateStatusIcon.swift",
     "VoiceInk/App/MenuBar/MenuBarManager.swift",
     "VoiceInk/App/MenuBar/MenuBarView.swift",
