@@ -1,6 +1,8 @@
+> Historical design. See [DESIGN.md](../../DESIGN.md) for the current design.
+
 # Dictate menu-bar microphone
 
-Ben asked on November 9 for a better menu-bar icon, with clear light/dark
+The owner asked on November 9 for a better menu-bar icon, with clear light/dark
 rendering and recording state. The previous build1843 showed a small permanent
 microphone beside the generic brand mark; it did not change with recording.
 
@@ -23,5 +25,5 @@ accessibility values, distinct shapes and actual AppKit light/dark specimens.
 The native check runner writes status-icon-previews/status-light.png and
 status-dark.png and retains their original bytes and hashes in
 status-icon-previews.log through the existing collector. Specimens are explicitly labelled and
-do not constitute screenshots of Ben's live Dock or menu bar. Final acceptance
+do not constitute screenshots of the installed Dock or menu bar. Final acceptance
 requires the signed installed build and a separate live-device capture.

@@ -9,11 +9,12 @@
 
 ForIT Dictate is ForIT's Mac dictation app. Press the shortcut and speak, and the text is typed into whatever text field has focus. It is ForIT's build of [VoiceInk](https://github.com/Beingpax/VoiceInk) by Prakash Joshi Pax, released under the GNU General Public License v3.0, and this repository is its complete source.
 
-It is for Ben and ForIT staff, and it only does dictation. Meeting recording lives in ForIT Notes.
+It is for ForIT staff. Meeting recording lives in ForIT Notes.
+See [the current design](DESIGN.md) for permissions, data storage, company terms and recovery.
 
 ## What is different from VoiceInk
 
-Transcription is local only. Speech is transcribed on the Mac with whisper.cpp, Parakeet, transcribe.cpp or Apple Speech, and AI cleanup runs on the Mac too, with VoiceInk Refine or an Ollama server on the same Mac. The cloud speech and LLM providers, custom endpoints and the CLI provider are hidden, so dictated audio and text stay on the Mac. To approve a provider, add it in `VoiceInk/App/Configuration/ForITProviderPolicy.swift`.
+Speech is transcribed on the Mac with whisper.cpp, Parakeet, transcribe.cpp or Apple Speech. AI cleanup runs through VoiceInk Refine or an Ollama server on the same Mac. `VoiceInk/App/Configuration/ForITProviderPolicy.swift` excludes cloud speech and AI providers, custom cloud endpoints and CLI enhancement. The private build can fetch company spellings from Support. Text can go to the selected app or a command you configure.
 
 There is no licence, trial or updater. The paid licence and trial checks are gone, along with the Sparkle updater, the announcements feed, the GitHub star prompt and the changelog popup. The app makes no automatic calls to upstream services.
 

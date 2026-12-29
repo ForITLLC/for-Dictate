@@ -1,3 +1,5 @@
+> Historical design. See [DESIGN.md](../../../DESIGN.md) for the current design. The original review records remain in [canonical-mark](../../canonical-mark/).
+
 > 2026-10-26 update: handoff `msg_c8791b906915` and MAIN status
 > `msg_e133ccbba54e` supersede the 0.31.7 example with published **0.31.9**,
 > exact `352f567e839b8faf61b6df5840c5275b016addce`. Publication receipt SHA
@@ -7,7 +9,7 @@
 > Current 0.31.7 run40261340613 retains its exact source/custody until settlement;
 > only then dispatch the 0.31.9 transition. No duplicate release or old GO replay.
 
-> Current execution policy, 2026-10-26: Ben's ship-all handoff
+> Current execution policy, 2026-10-26: the ship-all handoff
 > `msg_3ba761ed1edf` supersedes earlier A0/slot-GO/sealed-recipe/AI-first waits
 > recorded below. The owning lane dispatches its maintained workflow directly.
 > BR3 and Dark/Light/VS1 findings are warning-only at the app boundary; real
@@ -127,7 +129,7 @@ results or the DMG number for an App Store Connect receipt.
 This is an isolated source draft. Complete control/guard conformance, consumer
 resolution/compilation, actual native display/AX proof, distribution
 qualification and an admitted build remain open. Original finite watcher,
-Ben's model/permissions/field-check task and all frozen/native holds persist.
+The model/permissions/field-check task and all frozen/native holds persist.
 Main owns the single consolidated report to Dispatch.
 
 ## Producer handback 0.31.7

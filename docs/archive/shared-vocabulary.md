@@ -1,3 +1,5 @@
+> Historical design. See [DESIGN.md](../../DESIGN.md) for the current design.
+
 # Shared ForIT vocabulary
 
 Dictate's Dictionary → Vocabulary section provides **Add Shared Term**, catalog
@@ -102,5 +104,5 @@ These are observations without a latency pass threshold. The AI case measures
 the personal-refresh component, excluding the singleton wrapper, final string
 join, disk-backed database, model and provider. Cache samples are uncontended.
 Require overall XCTest success before using the numeric rows. Fixture results
-do not establish installed-app use or performance on Ben's Mac. Execution goes
+do not establish installed-app use or performance on the target Mac. Execution goes
 through the existing native check-only owner and separate build host.
