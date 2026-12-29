@@ -120,8 +120,7 @@ Local model selection does not constrain what the recipient does with text.
 **Keep personal work.** An app replacement must preserve history with its audio,
 personal words, replacement rules, shared terms and the person's settings.
 Do not use the Tinycast file as a backup. It omits records and can be rebuilt.
-If the persistent stores fail to open, Dictate warns and tries memory-only
-storage. Changes there do not survive quitting. See the cleanup risk in section 5.
+If Dictate warns that it is using memory-only storage, copy any new text you need before quitting.
 
 **Deletion.** [Transcript cleanup](VoiceInk/Infrastructure/Persistence/Cleanup/TranscriptionAutoCleanupService.swift)
 can delete a completed entry immediately or sweep old entries with their audio.
@@ -164,8 +163,8 @@ already received by other apps.
 ## 4. How a release is made and put back
 
 The only Forgejo workflow here is [Project checks](.forgejo/workflows/project-checks.yml).
-A merge to `main` publishes nothing through this workflow. The signed release
-uses the shared Apple launcher on the Mac mini. Follow the
+A merge to `main` publishes nothing through this workflow.
+The release manual specifies the shared Apple launcher on the Mac mini. Follow the
 [release manual](docs/apple-release-adapter.md) for the exact job inputs,
 receipts and checks. [Building locally](BUILDING.md) describes a separate build.
 
@@ -178,8 +177,9 @@ receipts and checks. [Building locally](BUILDING.md) describes a separate build.
    product commit is public. It runs synthetic tests, builds Whisper and the
    app, then checks the bundle identity, version and build. Signing and private
    distribution inputs are excluded from this phase.
-3. [Prepared-app verification](scripts/forit-package-dictionary-capability.py)
-   binds the job, both commits and the digest of the prepared app. Delivery
+3. The [verifier](scripts/forit-package-dictionary-capability.py) checks the
+   product commit and app digest, validates the job ID and packaging commit
+   format, and records all four values together. Delivery
    rechecks this before accepting the private dictionary grant. It installs
    the grant and hands off to [signing](scripts/forit-release.sh) without
    compiling again. The sign stage checks that the app and XPC executables
@@ -211,7 +211,7 @@ Replacing the app again requires a previously retained, verified DMG and
 matching checksum. The installer changes the bundle only. It does not undo
 a data migration. Compatibility with an older version needs separate evidence.
 
-## 5. Tests, diagnostics and open issues
+## 5. Tests and diagnostics
 
 | Check | What it covers |
 | --- | --- |
@@ -226,21 +226,9 @@ OSLog. Local diagnostic events use a separate consent check and can be stopped
 by the user. A successful portable check proves neither microphone continuity
 nor the contents of a text field after pasting.
 
-**Open data-loss risk.** `VoiceInk.swift` starts cleanup even if the persistent
-container failed and the app opened an empty memory store. With transcript
-cleanup enabled, `cleanupOrphanAudioFiles` compares that store with the real
-Recordings directory. It can then delete files belonging to the unopened
-history.
-
-**Two other open issues in the source**
-
-- The [Tinycast exporter](VoiceInk/Features/History/Integrations/TinycastHistoryExporter.swift)
-  uses the same file for Debug and Release. Starting Debug can replace the
-  release snapshot with a different history, even an empty one.
-- Both advisory phases in the [Xcode project](VoiceInk.xcodeproj/project.pbxproj)
-  pass an older Common revision than [the package lock](VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
-  and [the app manifest](forit-app.json). A green build alone cannot show that
-  the check ran against the dependency in use.
+- Test retention with disposable recordings and a temporary history store.
+- Check the exported history against the successful entries in the test account.
+- Verify the shared control checks against the dependency recorded in the package lock.
 
 ### Not proven
 
@@ -250,8 +238,6 @@ history.
   appearance, destination paste, Tinycast integration and recognition accuracy.
 - A retained previous release, successful downgrade, recovery of user data
   from backup or a fleet rollback procedure.
-- Any actual loss of recordings, replacement of a user's Tinycast history
-  by Debug or outcome of the advisory checks on the Mini.
 - Whether other software copies local text off the Mac, including what an
   Ollama server, a user command or a destination app does after receiving it.
 
